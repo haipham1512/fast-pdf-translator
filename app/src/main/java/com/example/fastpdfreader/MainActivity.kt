@@ -625,21 +625,28 @@ fun PdfTranslatorScreen(
             }
         }
 
-        // ===== TRANSLATION OVERLAY / PANEL =====
-        if (showTranslationPanel && (translatedText != null || isTranslating)) {
-            val panelHeight = if (overlayMode) 0.52f else 0.42f
+// ===== TRANSLATION OVERLAY / PANEL =====
+if (showTranslationPanel && (translatedText != null || isTranslating)) {
+
+    if (overlayMode) {
+        // ========== CHẾ ĐỘ OVERLAY: đè lên trang ==========
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(bottom = 74.dp) // chừa chỗ cho thanh điều khiển dưới
+                .statusBarsPadding()
+        ) {
+            // Nền tối bán trong suốt phủ gần hết trang
             Surface(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .fillMaxHeight(panelHeight)
-                    .align(Alignment.BottomCenter)
-                    .navigationBarsPadding()
-                    .padding(start = 6.dp, end = 6.dp, bottom = 74.dp),
-                shape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp),
-                color = Color(0xF01A1A1A),
-                shadowElevation = 12.dp
+                    .fillMaxSize()
+                    .padding(top = 56.dp, start = 8.dp, end = 8.dp, bottom = 8.dp),
+                shape = RoundedCornerShape(16.dp),
+                color = Color(0xE61A1A1A), // đậm hơn một chút để dễ đọc
+                shadowElevation = 16.dp
             ) {
-                Column(modifier = Modifier.padding(12.dp)) {
+                Column(modifier = Modifier.padding(14.dp)) {
+                    // Header
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -650,39 +657,125 @@ fun PdfTranslatorScreen(
                                 text = "Bản dịch trang ${currentPage + 1}",
                                 color = Color(0xFF81C784),
                                 fontWeight = FontWeight.Bold,
-                                fontSize = 15.sp
+                                fontSize = 16.sp
                             )
                             if (statusNote != null) {
-                                Text(statusNote!!, color = Color(0xFFB0BEC5), fontSize = 11.sp)
+                                Text(
+                                    statusNote!!,
+                                    color = Color(0xFFB0BEC5),
+                                    fontSize = 12.sp
+                                )
                             }
                         }
                         IconButton(onClick = {
                             translatedText = null
                             showTranslationPanel = false
                         }) {
-                            Icon(Icons.Default.Close, contentDescription = "Đóng", tint = Color(0xFFEF5350))
+                            Icon(
+                                Icons.Default.Close,
+                                contentDescription = "Đóng",
+                                tint = Color(0xFFEF5350)
+                            )
                         }
                     }
-                    HorizontalDivider(color = Color(0xFF333333), modifier = Modifier.padding(vertical = 6.dp))
 
+                    HorizontalDivider(
+                        color = Color(0xFF333333),
+                        modifier = Modifier.padding(vertical = 8.dp)
+                    )
+
+                    // Nội dung dịch
                     if (isTranslating) {
-                        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        Box(
+                            modifier = Modifier.fillMaxSize(),
+                            contentAlignment = Alignment.Center
+                        ) {
                             CircularProgressIndicator(color = Color(0xFF81C784))
                         }
                     } else {
-                        Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .verticalScroll(rememberScrollState())
+                        ) {
                             Text(
                                 text = translatedText ?: "",
                                 color = Color(0xFFF5F5F5),
                                 fontSize = fontSize.sp,
-                                lineHeight = (fontSize * 1.45f).sp
+                                lineHeight = (fontSize * 1.5f).sp
                             )
                         }
                     }
                 }
             }
         }
+    } else {
+        // ========== CHẾ ĐỘ THƯỜNG: panel nhỏ ở dưới ==========
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .fillMaxHeight(0.42f)
+                .align(Alignment.BottomCenter)
+                .navigationBarsPadding()
+                .padding(start = 6.dp, end = 6.dp, bottom = 74.dp),
+            shape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp),
+            color = Color(0xF01A1A1A),
+            shadowElevation = 12.dp
+        ) {
+            Column(modifier = Modifier.padding(12.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column {
+                        Text(
+                            text = "Bản dịch trang ${currentPage + 1}",
+                            color = Color(0xFF81C784),
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 15.sp
+                        )
+                        if (statusNote != null) {
+                            Text(statusNote!!, color = Color(0xFFB0BEC5), fontSize = 11.sp)
+                        }
+                    }
+                    IconButton(onClick = {
+                        translatedText = null
+                        showTranslationPanel = false
+                    }) {
+                        Icon(
+                            Icons.Default.Close,
+                            contentDescription = "Đóng",
+                            tint = Color(0xFFEF5350)
+                        )
+                    }
+                }
+                HorizontalDivider(
+                    color = Color(0xFF333333),
+                    modifier = Modifier.padding(vertical = 6.dp)
+                )
 
+                if (isTranslating) {
+                    Box(
+                        modifier = Modifier.fillMaxSize(),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        CircularProgressIndicator(color = Color(0xFF81C784))
+                    }
+                } else {
+                    Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                        Text(
+                            text = translatedText ?: "",
+                            color = Color(0xFFF5F5F5),
+                            fontSize = fontSize.sp,
+                            lineHeight = (fontSize * 1.45f).sp
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
         // ===== BOTTOM CONTROL BAR =====
         if (pdfUri != null) {
             Row(
