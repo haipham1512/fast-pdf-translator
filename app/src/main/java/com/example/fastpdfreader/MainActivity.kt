@@ -12,11 +12,10 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTransformGestures
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -50,12 +49,10 @@ import com.tom_roush.pdfbox.pdmodel.PDDocument
 import com.tom_roush.pdfbox.text.PDFTextStripper
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
-import kotlin.math.max
-import kotlin.math.min
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -84,9 +81,12 @@ fun AppRoot() {
     val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences("pdf_prefs", Context.MODE_PRIVATE) }
 
-    // Settings state
-    var sourceLang by remember { mutableStateOf(prefs.getString("source_lang", TranslateLanguage.ENGLISH) ?: TranslateLanguage.ENGLISH) }
-    var targetLang by remember { mutableStateOf(prefs.getString("target_lang", TranslateLanguage.VIETNAMESE) ?: TranslateLanguage.VIETNAMESE) }
+    var sourceLang by remember {
+        mutableStateOf(prefs.getString("source_lang", TranslateLanguage.ENGLISH) ?: TranslateLanguage.ENGLISH)
+    }
+    var targetLang by remember {
+        mutableStateOf(prefs.getString("target_lang", TranslateLanguage.VIETNAMESE) ?: TranslateLanguage.VIETNAMESE)
+    }
     var enableOcr by remember { mutableStateOf(prefs.getBoolean("enable_ocr", true)) }
     var overlayMode by remember { mutableStateOf(prefs.getBoolean("overlay_mode", true)) }
     var fontSize by remember { mutableFloatStateOf(prefs.getFloat("font_size", 15f)) }
@@ -131,6 +131,59 @@ fun AppRoot() {
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun LanguageDropdown(
+    label: String,
+    selectedCode: String,
+    languages: List<Pair<String, String>>,
+    onSelect: (String) -> Unit
+) {
+    var expanded by remember { mutableStateOf(false) }
+    val selectedName = languages.firstOrNull { it.first == selectedCode }?.second ?: selectedCode
+
+    Text(label, color = Color(0xFFAAAAAA), fontSize = 14.sp)
+    Spacer(modifier = Modifier.height(6.dp))
+    ExposedDropdownMenuBox(
+        expanded = expanded,
+        onExpandedChange = { expanded = !expanded },
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        OutlinedTextField(
+            value = selectedName,
+            onValueChange = {},
+            readOnly = true,
+            trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = expanded) },
+            colors = OutlinedTextFieldDefaults.colors(
+                focusedTextColor = Color.White,
+                unfocusedTextColor = Color.White,
+                focusedBorderColor = Color(0xFF4CAF50),
+                unfocusedBorderColor = Color(0xFF444444),
+                focusedContainerColor = Color(0xFF1A1A1A),
+                unfocusedContainerColor = Color(0xFF1A1A1A)
+            ),
+            modifier = Modifier
+                .menuAnchor()
+                .fillMaxWidth()
+        )
+        ExposedDropdownMenu(
+            expanded = expanded,
+            onDismissRequest = { expanded = false },
+            containerColor = Color(0xFF1E1E1E)
+        ) {
+            languages.forEach { (code, name) ->
+                DropdownMenuItem(
+                    text = { Text(name, color = Color.White) },
+                    onClick = {
+                        onSelect(code)
+                        expanded = false
+                    }
+                )
+            }
+        }
+    }
+}
+
 @Composable
 fun SettingsScreen(
     sourceLang: String,
@@ -162,6 +215,9 @@ fun SettingsScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(Color(0xFF0D0D0D))
+            .statusBarsPadding()
+            .navigationBarsPadding()
+            .verticalScroll(rememberScrollState())
             .padding(16.dp)
     ) {
         Row(
@@ -179,58 +235,36 @@ fun SettingsScreen(
             )
         }
 
-        Spacer(modifier = Modifier.height(24.dp))
+        Spacer(modifier = Modifier.height(16.dp))
 
-        Text("Ngôn ngữ nguồn", color = Color(0xFFAAAAAA), fontSize = 14.sp)
-        Spacer(modifier = Modifier.height(8.dp))
-        languages.forEach { (code, name) ->
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                RadioButton(
-                    selected = sourceLang == code,
-                    onClick = { onSourceLangChange(code) },
-                    colors = RadioButtonDefaults.colors(selectedColor = Color(0xFF4CAF50))
-                )
-                Text(name, color = Color.White, modifier = Modifier.padding(start = 8.dp))
-            }
-        }
+        LanguageDropdown(
+            label = "Ngôn ngữ nguồn",
+            selectedCode = sourceLang,
+            languages = languages,
+            onSelect = onSourceLangChange
+        )
 
-        Spacer(modifier = Modifier.height(20.dp))
-        HorizontalDivider(color = Color(0xFF333333))
-        Spacer(modifier = Modifier.height(20.dp))
+        Spacer(modifier = Modifier.height(16.dp))
 
-        Text("Ngôn ngữ đích", color = Color(0xFFAAAAAA), fontSize = 14.sp)
-        Spacer(modifier = Modifier.height(8.dp))
-        languages.forEach { (code, name) ->
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                RadioButton(
-                    selected = targetLang == code,
-                    onClick = { onTargetLangChange(code) },
-                    colors = RadioButtonDefaults.colors(selectedColor = Color(0xFF4CAF50))
-                )
-                Text(name, color = Color.White, modifier = Modifier.padding(start = 8.dp))
-            }
-        }
+        LanguageDropdown(
+            label = "Ngôn ngữ đích",
+            selectedCode = targetLang,
+            languages = languages,
+            onSelect = onTargetLangChange
+        )
 
         Spacer(modifier = Modifier.height(20.dp))
         HorizontalDivider(color = Color(0xFF333333))
         Spacer(modifier = Modifier.height(16.dp))
 
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable { onEnableOcrChange(!enableOcr) },
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Column {
+            Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
                 Text("Bật OCR (trang scan)", color = Color.White)
                 Text("Nhận diện chữ khi PDF không có text", color = Color(0xFF888888), fontSize = 12.sp)
             }
@@ -244,11 +278,13 @@ fun SettingsScreen(
         Spacer(modifier = Modifier.height(16.dp))
 
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable { onOverlayModeChange(!overlayMode) },
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Column {
+            Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
                 Text("Chế độ Overlay", color = Color.White)
                 Text("Hiện bản dịch đè lên trang", color = Color(0xFF888888), fontSize = 12.sp)
             }
@@ -268,12 +304,13 @@ fun SettingsScreen(
             colors = SliderDefaults.colors(thumbColor = Color(0xFF4CAF50), activeTrackColor = Color(0xFF4CAF50))
         )
 
-        Spacer(modifier = Modifier.height(24.dp))
+        Spacer(modifier = Modifier.height(20.dp))
         Text(
             "Lưu ý: Lần đầu chọn cặp ngôn ngữ mới, app sẽ tải model offline (cần mạng).",
             color = Color(0xFF888888),
             fontSize = 12.sp
         )
+        Spacer(modifier = Modifier.height(24.dp))
     }
 }
 
@@ -294,7 +331,7 @@ private suspend fun extractTextFromPdfPage(context: Context, uri: Uri, pageIndex
                 document.close()
                 text
             } ?: ""
-        } catch (e: Exception) {
+        } catch (_: Exception) {
             ""
         }
     }
@@ -336,7 +373,6 @@ fun PdfTranslatorScreen(
     var isModelReady by remember { mutableStateOf(false) }
     var modelStatus by remember { mutableStateOf("Đang chuẩn bị model...") }
 
-    // Zoom state - persists across pages
     var scale by remember { mutableFloatStateOf(1f) }
     var offset by remember { mutableStateOf(Offset.Zero) }
 
@@ -349,7 +385,6 @@ fun PdfTranslatorScreen(
     var isTranslating by remember { mutableStateOf(false) }
     var showTranslationPanel by remember { mutableStateOf(true) }
 
-    // Load translator when language changes
     LaunchedEffect(sourceLang, targetLang) {
         isModelReady = false
         modelStatus = "Đang tải model offline..."
@@ -416,7 +451,7 @@ fun PdfTranslatorScreen(
                     pageBitmap = bitmap
                     if (bitmap != null) onRendered?.invoke(bitmap)
                 }
-            } catch (e: Exception) {
+            } catch (_: Exception) {
                 withContext(Dispatchers.Main) {
                     Toast.makeText(context, "Không thể mở file PDF này", Toast.LENGTH_SHORT).show()
                 }
@@ -496,22 +531,21 @@ fun PdfTranslatorScreen(
             currentPage = prefs.getInt("page_$it", 0)
             translatedText = null
             statusNote = null
-            // Keep current zoom when opening new file
         }
     }
 
     Box(modifier = Modifier.fillMaxSize().background(Color(0xFF0D0D0D))) {
 
-        // ===== PDF PAGE WITH ZOOM =====
         if (pageBitmap != null) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(bottom = if (showTranslationPanel && translatedText != null) 0.dp else 72.dp)
+                    .statusBarsPadding()
+                    .navigationBarsPadding()
+                    .padding(bottom = 76.dp)
                     .pointerInput(Unit) {
                         detectTransformGestures { _, pan, zoom, _ ->
                             scale = (scale * zoom).coerceIn(1f, 5f)
-                            // Limit panning a bit
                             val maxX = (size.width * (scale - 1)) / 2
                             val maxY = (size.height * (scale - 1)) / 2
                             offset = Offset(
@@ -555,7 +589,8 @@ fun PdfTranslatorScreen(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(Color.Black.copy(alpha = 0.7f))
+                .background(Color.Black.copy(alpha = 0.75f))
+                .statusBarsPadding()
                 .padding(horizontal = 8.dp, vertical = 6.dp)
                 .align(Alignment.TopCenter),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -573,7 +608,6 @@ fun PdfTranslatorScreen(
             }
 
             Row {
-                // Reset zoom
                 if (scale > 1.01f) {
                     IconButton(onClick = {
                         scale = 1f
@@ -593,13 +627,14 @@ fun PdfTranslatorScreen(
 
         // ===== TRANSLATION OVERLAY / PANEL =====
         if (showTranslationPanel && (translatedText != null || isTranslating)) {
-            val panelHeight = if (overlayMode) 0.55f else 0.45f
+            val panelHeight = if (overlayMode) 0.52f else 0.42f
             Surface(
                 modifier = Modifier
                     .fillMaxWidth()
                     .fillMaxHeight(panelHeight)
                     .align(Alignment.BottomCenter)
-                    .padding(horizontal = 6.dp, vertical = 4.dp),
+                    .navigationBarsPadding()
+                    .padding(start = 6.dp, end = 6.dp, bottom = 74.dp),
                 shape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp),
                 color = Color(0xF01A1A1A),
                 shadowElevation = 12.dp
@@ -653,21 +688,20 @@ fun PdfTranslatorScreen(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(68.dp)
                     .background(Color(0xFF121212))
+                    .navigationBarsPadding()
+                    .height(68.dp)
                     .padding(horizontal = 8.dp, vertical = 6.dp)
                     .align(Alignment.BottomCenter),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                // Prev page
                 OutlinedButton(
                     onClick = {
                         if (currentPage > 0) {
                             currentPage--
                             translatedText = null
                             statusNote = null
-                            // scale & offset are kept intentionally
                         }
                     },
                     modifier = Modifier.fillMaxHeight(),
@@ -676,7 +710,6 @@ fun PdfTranslatorScreen(
                     Icon(Icons.Default.NavigateBefore, contentDescription = "Trang trước", tint = Color.White)
                 }
 
-                // Translate current
                 Button(
                     onClick = { pdfUri?.let { translateGivenPage(it, currentPage, pageBitmap) } },
                     modifier = Modifier.weight(1f).fillMaxHeight(),
@@ -686,7 +719,6 @@ fun PdfTranslatorScreen(
                     Text("Dịch trang", fontSize = 13.sp, fontWeight = FontWeight.Bold)
                 }
 
-                // Next + Translate
                 Button(
                     onClick = {
                         pdfUri?.let { uri ->
@@ -710,7 +742,6 @@ fun PdfTranslatorScreen(
                     Text("Trang sau + Dịch", fontSize = 12.sp, fontWeight = FontWeight.Bold)
                 }
 
-                // Next page only
                 OutlinedButton(
                     onClick = {
                         if (currentPage < totalPages - 1) {
@@ -728,3 +759,6 @@ fun PdfTranslatorScreen(
         }
     }
 }
+```[cite: 15]
+
+<FollowUp label="Sau khi build lại bản này, nếu vẫn còn chỗ nào chưa đúng ý bạn gửi tiếp nhé?" query="Mình sẽ cập nhật MainActivity.kt này lên GitHub để build lại và kiểm tra trên điện thoại, có chỗ nào cần chỉnh thêm mình báo bạn nhé."/>
