@@ -3,6 +3,7 @@ package com.example.fastpdfreader
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
+import android.graphics.Rect
 import android.graphics.pdf.PdfRenderer
 import android.net.Uri
 import android.os.Bundle
@@ -18,6 +19,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -33,7 +35,10 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.google.mlkit.common.model.DownloadConditions
@@ -47,12 +52,18 @@ import com.google.mlkit.vision.text.latin.TextRecognizerOptions
 import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
 import com.tom_roush.pdfbox.pdmodel.PDDocument
 import com.tom_roush.pdfbox.text.PDFTextStripper
+import com.tom_roush.pdfbox.text.TextPosition
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
+
+data class TranslatedLineItem(
+    val boundingBox: Rect,
+    val translatedText: String
+)
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -286,7 +297,7 @@ fun SettingsScreen(
         ) {
             Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
                 Text("Chế độ Overlay", color = Color.White)
-                Text("Hiện bản dịch đè lên trang", color = Color(0xFF888888), fontSize = 12.sp)
+                Text("Hiện bản dịch đè lên từng dòng trên trang", color = Color(0xFF888888), fontSize = 12.sp)
             }
             Switch(
                 checked = overlayMode,
@@ -296,7 +307,7 @@ fun SettingsScreen(
         }
 
         Spacer(modifier = Modifier.height(20.dp))
-        Text("Cỡ chữ bản dịch: ${fontSize.toInt()}sp", color = Color.White)
+        Text("Cỡ chữ bản dịch (chế độ bảng dưới): ${fontSize.toInt()}sp", color = Color.White)
         Slider(
             value = fontSize,
             onValueChange = onFontSizeChange,
@@ -336,6 +347,79 @@ private suspend fun extractTextFromPdfPage(context: Context, uri: Uri, pageIndex
         }
     }
 
+private suspend fun extractLinesFromPdfPage(
+    context: Context,
+    uri: Uri,
+    pageIndex: Int,
+    bitmapWidth: Int,
+    bitmapHeight: Int
+): List<Pair<Rect, String>> = withContext(Dispatchers.IO) {
+    try {
+        context.contentResolver.openInputStream(uri)?.use { inputStream ->
+            PDDocument.load(inputStream).use { document ->
+                val page = document.getPage(pageIndex)
+                val pdfW = page.mediaBox.width.coerceAtLeast(1f)
+                val pdfH = page.mediaBox.height.coerceAtLeast(1f)
+                val scaleX = bitmapWidth / pdfW
+                val scaleY = bitmapHeight / pdfH
+
+                val lines = mutableListOf<Pair<Rect, String>>()
+
+                val stripper = object : PDFTextStripper() {
+                    init {
+                        startPage = pageIndex + 1
+                        endPage = pageIndex + 1
+                    }
+
+                    override fun writeString(
+                        text: String?,
+                        textPositions: MutableList<TextPosition>?
+                    ) {
+                        val cleanText = text?.trim().orEmpty()
+                        if (cleanText.isEmpty() || textPositions.isNullOrEmpty()) {
+                            super.writeString(text, textPositions)
+                            return
+                        }
+
+                        var minX = Float.MAX_VALUE
+                        var maxX = -Float.MAX_VALUE
+                        var minTopPdfY = Float.MAX_VALUE
+                        var maxBottomPdfY = -Float.MAX_VALUE
+
+                        for (tp in textPositions) {
+                            val xStart = tp.xDirAdj
+                            val xEnd = tp.xDirAdj + tp.widthDirAdj
+                            val topY = tp.yDirAdj - tp.heightDir
+                            val bottomY = tp.yDirAdj
+
+                            if (xStart < minX) minX = xStart
+                            if (xEnd > maxX) maxX = xEnd
+                            if (topY < minTopPdfY) minTopPdfY = topY
+                            if (bottomY > maxBottomPdfY) maxBottomPdfY = bottomY
+                        }
+
+                        val rect = Rect(
+                            (minX * scaleX).toInt().coerceAtLeast(0),
+                            (minTopPdfY * scaleY).toInt().coerceAtLeast(0),
+                            (maxX * scaleX).toInt().coerceAtMost(bitmapWidth),
+                            (maxBottomPdfY * scaleY).toInt().coerceAtMost(bitmapHeight)
+                        )
+                        if (rect.width() > 2 && rect.height() > 2) {
+                            lines.add(rect to cleanText)
+                        }
+                        super.writeString(text, textPositions)
+                    }
+                }
+
+                stripper.getText(document)
+                lines
+            }
+        } ?: emptyList()
+    } catch (_: Exception) {
+        emptyList()
+    }
+}
+
 private suspend fun recognizeTextFromBitmap(bitmap: Bitmap): String =
     suspendCancellableCoroutine { cont ->
         val recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
@@ -355,6 +439,54 @@ private suspend fun recognizeTextFromBitmap(bitmap: Bitmap): String =
                 if (cont.isActive) cont.resumeWithException(e)
             }
     }
+
+private suspend fun recognizeLinesFromBitmap(bitmap: Bitmap): List<Pair<Rect, String>> =
+    suspendCancellableCoroutine { cont ->
+        val recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
+        val image = InputImage.fromBitmap(bitmap, 0)
+        recognizer.process(image)
+            .addOnSuccessListener { visionText ->
+                val pairs = mutableListOf<Pair<Rect, String>>()
+                for (block in visionText.textBlocks) {
+                    for (line in block.lines) {
+                        val box = line.boundingBox
+                        val txt = line.text.trim()
+                        if (box != null && txt.isNotEmpty()) {
+                            pairs.add(box to txt)
+                        }
+                    }
+                }
+                recognizer.close()
+                if (cont.isActive) cont.resume(pairs)
+            }
+            .addOnFailureListener { e ->
+                recognizer.close()
+                if (cont.isActive) cont.resumeWithException(e)
+            }
+    }
+
+private suspend fun translateLinePairs(
+    translator: Translator,
+    rawLines: List<Pair<Rect, String>>
+): List<TranslatedLineItem> {
+    val result = mutableListOf<TranslatedLineItem>()
+    for ((rect, lineText) in rawLines) {
+        val clean = lineText.trim()
+        if (clean.isEmpty()) continue
+
+        val translated = suspendCancellableCoroutine<String> { cont ->
+            translator.translate(clean)
+                .addOnSuccessListener { out ->
+                    if (cont.isActive) cont.resume(out)
+                }
+                .addOnFailureListener {
+                    if (cont.isActive) cont.resume(clean)
+                }
+        }
+        result.add(TranslatedLineItem(boundingBox = rect, translatedText = translated))
+    }
+    return result
+}
 
 @Composable
 fun PdfTranslatorScreen(
@@ -380,7 +512,9 @@ fun PdfTranslatorScreen(
     var currentPage by remember { mutableIntStateOf(0) }
     var totalPages by remember { mutableIntStateOf(0) }
     var pageBitmap by remember { mutableStateOf<Bitmap?>(null) }
+    var sourceImageSize by remember { mutableStateOf(IntSize.Zero) }
     var translatedText by remember { mutableStateOf<String?>(null) }
+    var translatedLines by remember { mutableStateOf<List<TranslatedLineItem>>(emptyList()) }
     var statusNote by remember { mutableStateOf<String?>(null) }
     var isTranslating by remember { mutableStateOf(false) }
     var showTranslationPanel by remember { mutableStateOf(true) }
@@ -449,6 +583,11 @@ fun PdfTranslatorScreen(
                     totalPages = count
                     currentPage = safeIndex
                     pageBitmap = bitmap
+                    sourceImageSize = if (bitmap != null) {
+                        IntSize(bitmap.width, bitmap.height)
+                    } else {
+                        IntSize.Zero
+                    }
                     if (bitmap != null) onRendered?.invoke(bitmap)
                 }
             } catch (_: Exception) {
@@ -467,45 +606,92 @@ fun PdfTranslatorScreen(
         isTranslating = true
         statusNote = "Đang đọc chữ..."
         showTranslationPanel = true
+
         scope.launch(Dispatchers.IO) {
             try {
-                var textToTranslate = extractTextFromPdfPage(context, uri, pageIndex)
-                var sourceMode = "Text PDF"
+                val bmp = bitmapHint ?: pageBitmap ?: renderPdfPageSync(uri, pageIndex).first
+                if (bmp != null) {
+                    withContext(Dispatchers.Main) {
+                        sourceImageSize = IntSize(bmp.width, bmp.height)
+                    }
+                }
 
-                if (textToTranslate.isBlank() && enableOcr) {
-                    withContext(Dispatchers.Main) { statusNote = "Trang scan - Đang OCR..." }
-                    val bmp = bitmapHint ?: pageBitmap ?: renderPdfPageSync(uri, pageIndex).first
-                    if (bmp != null) {
+                if (overlayMode) {
+                    // ===== CHẾ ĐỘ OVERLAY TỪNG DÒNG =====
+                    var rawLines = if (bmp != null) {
+                        extractLinesFromPdfPage(context, uri, pageIndex, bmp.width, bmp.height)
+                    } else {
+                        emptyList()
+                    }
+                    var sourceMode = "Text PDF"
+
+                    if (rawLines.isEmpty() && enableOcr && bmp != null) {
+                        withContext(Dispatchers.Main) { statusNote = "Trang scan - Đang OCR..." }
+                        rawLines = recognizeLinesFromBitmap(bmp)
+                        sourceMode = "OCR"
+                    }
+
+                    if (rawLines.isEmpty()) {
+                        withContext(Dispatchers.Main) {
+                            statusNote = null
+                            translatedLines = emptyList()
+                            translatedText = "Không nhận diện được chữ trên trang này."
+                            isTranslating = false
+                        }
+                        return@launch
+                    }
+
+                    withContext(Dispatchers.Main) { statusNote = "Đang dịch ($sourceMode)..." }
+                    val items = translateLinePairs(translator!!, rawLines)
+                    val joined = items.joinToString("\n") { it.translatedText }
+
+                    withContext(Dispatchers.Main) {
+                        statusNote = "Nguồn: $sourceMode"
+                        translatedLines = items
+                        translatedText = joined
+                        isTranslating = false
+                    }
+                } else {
+                    // ===== CHẾ ĐỘ THƯỜNG: DỊCH ĐOẠN HIỆN BẢNG Ở DƯỚI =====
+                    var textToTranslate = extractTextFromPdfPage(context, uri, pageIndex)
+                    var sourceMode = "Text PDF"
+
+                    if (textToTranslate.isBlank() && enableOcr && bmp != null) {
+                        withContext(Dispatchers.Main) { statusNote = "Trang scan - Đang OCR..." }
                         textToTranslate = recognizeTextFromBitmap(bmp)
                         sourceMode = "OCR"
                     }
+
+                    if (textToTranslate.isBlank()) {
+                        withContext(Dispatchers.Main) {
+                            statusNote = null
+                            translatedLines = emptyList()
+                            translatedText = "Không nhận diện được chữ trên trang này."
+                            isTranslating = false
+                        }
+                        return@launch
+                    }
+
+                    withContext(Dispatchers.Main) { statusNote = "Đang dịch ($sourceMode)..." }
+
+                    translator!!.translate(textToTranslate)
+                        .addOnSuccessListener { result ->
+                            statusNote = "Nguồn: $sourceMode"
+                            translatedLines = emptyList()
+                            translatedText = result
+                            isTranslating = false
+                        }
+                        .addOnFailureListener {
+                            statusNote = null
+                            translatedLines = emptyList()
+                            translatedText = "Lỗi dịch: ${it.localizedMessage}"
+                            isTranslating = false
+                        }
                 }
-
-                if (textToTranslate.isBlank()) {
-                    withContext(Dispatchers.Main) {
-                        statusNote = null
-                        translatedText = "Không nhận diện được chữ trên trang này."
-                        isTranslating = false
-                    }
-                    return@launch
-                }
-
-                withContext(Dispatchers.Main) { statusNote = "Đang dịch ($sourceMode)..." }
-
-                translator!!.translate(textToTranslate)
-                    .addOnSuccessListener { result ->
-                        statusNote = "Nguồn: $sourceMode"
-                        translatedText = result
-                        isTranslating = false
-                    }
-                    .addOnFailureListener {
-                        statusNote = null
-                        translatedText = "Lỗi dịch: ${it.localizedMessage}"
-                        isTranslating = false
-                    }
             } catch (e: Exception) {
                 withContext(Dispatchers.Main) {
                     statusNote = null
+                    translatedLines = emptyList()
                     translatedText = "Lỗi xử lý: ${e.localizedMessage}"
                     isTranslating = false
                 }
@@ -530,6 +716,7 @@ fun PdfTranslatorScreen(
             pdfUri = it
             currentPage = prefs.getInt("page_$it", 0)
             translatedText = null
+            translatedLines = emptyList()
             statusNote = null
         }
     }
@@ -625,169 +812,198 @@ fun PdfTranslatorScreen(
             }
         }
 
-// ===== TRANSLATION OVERLAY / PANEL =====
-if (showTranslationPanel && (translatedText != null || isTranslating)) {
-
-    if (overlayMode) {
         // ===== TRANSLATION OVERLAY / PANEL =====
-if (showTranslationPanel && (translatedLines.isNotEmpty() || isTranslating)) {
-
-    if (overlayMode) {
-        // ========== CHẾ ĐỘ OVERLAY TỪNG DÒNG ==========
-        BoxWithConstraints(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(bottom = 74.dp) // Chừa chỗ cho thanh điều khiển dưới
-                .statusBarsPadding()
-        ) {
-            val density = LocalDensity.current
-            val containerWidth = constraints.maxWidth.toFloat()
-            val containerHeight = constraints.maxHeight.toFloat()
-
-            // Tính tỷ lệ scale và phần viền trống (nếu ảnh hiển thị kiểu Fit)
-            val imgW = if (sourceImageSize.width > 0) sourceImageSize.width else containerWidth
-            val imgH = if (sourceImageSize.height > 0) sourceImageSize.height else containerHeight
-            val scale = minOf(containerWidth / imgW, containerHeight / imgH)
-
-            val offsetX = (containerWidth - imgW * scale) / 2f
-            val offsetY = (containerHeight - imgH * scale) / 2f
-
-            if (isTranslating) {
-                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator(color = Color(0xFF81C784))
-                }
-            } else {
-                // Vẽ từng hộp đen bo góc cho mỗi dòng
-                translatedLines.forEach { item ->
-                    val rect = item.boundingBox
-
-                    // Quy đổi tọa độ từ ảnh gốc sang tọa độ màn hình
-                    val leftPx = rect.left * scale + offsetX
-                    val topPx = rect.top * scale + offsetY
-                    val widthPx = rect.width() * scale
-                    val heightPx = rect.height() * scale
-
-                    val leftDp = with(density) { leftPx.toDp() }
-                    val topDp = with(density) { topPx.toDp() }
-                    val widthDp = with(density) { widthPx.toDp() }
-                    val heightDp = with(density) { heightPx.toDp() }
-
-                    // Tính cỡ chữ tự động dựa trên chiều cao của dòng gốc
-                    val autoFontSize = with(density) { (heightPx * 0.72f).toSp() }
-
-                    Box(
-                        modifier = Modifier
-                            .offset(x = leftDp - 2.dp, y = topDp - 1.dp)
-                            .width(widthDp + 4.dp)
-                            .height(heightDp + 2.dp)
-                            .background(
-                                color = Color(0xEB181818), // Nền đen đậm bo góc giống hình
-                                shape = RoundedCornerShape(4.dp)
-                            )
-                            .padding(horizontal = 3.dp),
-                        contentAlignment = Alignment.CenterStart
-                    ) {
-                        Text(
-                            text = item.translatedText,
-                            color = Color.White,
-                            fontSize = autoFontSize,
-                            maxLines = 1,
-                            softWrap = false,
-                            overflow = TextOverflow.Ellipsis // Hoặc dùng BasicText với TextAutoSize (Compose 1.8+)
-                        )
-                    }
-                }
-
-                // Nút đóng (X) nổi ở góc trên bên phải để tắt chế độ dịch
-                IconButton(
-                    onClick = {
-                        translatedLines = emptyList()
-                        showTranslationPanel = false
-                    },
+        if (showTranslationPanel && (translatedLines.isNotEmpty() || translatedText != null || isTranslating)) {
+            if (overlayMode) {
+                // ========== TRƯỜNG HỢP 1: CHẾ ĐỘ OVERLAY TỪNG DÒNG ==========
+                BoxWithConstraints(
                     modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .padding(12.dp)
-                        .size(36.dp)
-                        .background(Color(0xCC1A1A1A), CircleShape)
+                        .fillMaxSize()
+                        .statusBarsPadding()
+                        .navigationBarsPadding()
+                        .padding(bottom = 76.dp)
                 ) {
-                    Icon(
-                        imageVector = Icons.Default.Close,
-                        contentDescription = "Đóng",
-                        tint = Color.White,
-                        modifier = Modifier.size(20.dp)
-                    )
-                }
-            }
-        }
-    } else {
-               // ========== CHẾ ĐỘ THƯỜNG: panel nhỏ ở dưới ==========
-        // Bạn nối các dòng lại để hiển thị trong panel dưới:
-        // val fullText = translatedLines.joinToString("\n") { it.translatedText }
-        Surface(
-            modifier = Modifier
-                .fillMaxWidth()
-                .fillMaxHeight(0.42f)
-                .align(Alignment.BottomCenter)
-                .navigationBarsPadding()
-                .padding(start = 6.dp, end = 6.dp, bottom = 74.dp),
-            shape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp),
-            color = Color(0xF01A1A1A),
-            shadowElevation = 12.dp
-        ) {
-            Column(modifier = Modifier.padding(12.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column {
-                        Text(
-                            text = "Bản dịch trang ${currentPage + 1}",
-                            color = Color(0xFF81C784),
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 15.sp
-                        )
-                        if (statusNote != null) {
-                            Text(statusNote!!, color = Color(0xFFB0BEC5), fontSize = 11.sp)
+                    val density = LocalDensity.current
+                    val containerWidth = constraints.maxWidth.toFloat()
+                    val containerHeight = constraints.maxHeight.toFloat()
+
+                    val imgW = if (sourceImageSize.width > 0) sourceImageSize.width.toFloat() else containerWidth
+                    val imgH = if (sourceImageSize.height > 0) sourceImageSize.height.toFloat() else containerHeight
+                    val fitScale = minOf(containerWidth / imgW, containerHeight / imgH)
+
+                    val offsetX = (containerWidth - imgW * fitScale) / 2f
+                    val offsetY = (containerHeight - imgH * fitScale) / 2f
+
+                    if (isTranslating) {
+                        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            CircularProgressIndicator(color = Color(0xFF81C784))
+                        }
+                    } else if (translatedLines.isNotEmpty()) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .graphicsLayer(
+                                    scaleX = scale,
+                                    scaleY = scale,
+                                    translationX = offset.x,
+                                    translationY = offset.y
+                                )
+                        ) {
+                            translatedLines.forEach { item ->
+                                val rect = item.boundingBox
+
+                                val leftPx = rect.left * fitScale + offsetX
+                                val topPx = rect.top * fitScale + offsetY
+                                val widthPx = rect.width() * fitScale
+                                val heightPx = rect.height() * fitScale
+
+                                val leftDp = with(density) { leftPx.toDp() }
+                                val topDp = with(density) { topPx.toDp() }
+                                val widthDp = with(density) { widthPx.toDp() }
+                                val heightDp = with(density) { heightPx.toDp() }
+
+                                val autoFontSize = with(density) { (heightPx * 0.72f).coerceAtLeast(8f).toSp() }
+
+                                Box(
+                                    modifier = Modifier
+                                        .offset(x = leftDp - 2.dp, y = topDp - 1.dp)
+                                        .width(widthDp + 4.dp)
+                                        .height(heightDp + 2.dp)
+                                        .background(
+                                            color = Color(0xEB181818),
+                                            shape = RoundedCornerShape(4.dp)
+                                        )
+                                        .padding(horizontal = 3.dp),
+                                    contentAlignment = Alignment.CenterStart
+                                ) {
+                                    Text(
+                                        text = item.translatedText,
+                                        color = Color.White,
+                                        fontSize = autoFontSize,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
+
+                        // Nút đóng (X) nổi ở góc trên bên phải
+                        IconButton(
+                            onClick = {
+                                translatedLines = emptyList()
+                                translatedText = null
+                                showTranslationPanel = false
+                            },
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .padding(top = 52.dp, end = 12.dp)
+                                .size(36.dp)
+                                .background(Color(0xCC1A1A1A), CircleShape)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Close,
+                                contentDescription = "Đóng",
+                                tint = Color.White,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    } else if (translatedText != null) {
+                        // Thông báo khi trang không có chữ
+                        Surface(
+                            modifier = Modifier
+                                .align(Alignment.Center)
+                                .padding(24.dp),
+                            shape = RoundedCornerShape(12.dp),
+                            color = Color(0xEB181818)
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(translatedText!!, color = Color.White, fontSize = 14.sp)
+                                Spacer(modifier = Modifier.width(8.dp))
+                                IconButton(onClick = {
+                                    translatedText = null
+                                    showTranslationPanel = false
+                                }) {
+                                    Icon(Icons.Default.Close, contentDescription = "Đóng", tint = Color.White)
+                                }
+                            }
                         }
                     }
-                    IconButton(onClick = {
-                        translatedText = null
-                        showTranslationPanel = false
-                    }) {
-                        Icon(
-                            Icons.Default.Close,
-                            contentDescription = "Đóng",
-                            tint = Color(0xFFEF5350)
-                        )
-                    }
                 }
-                HorizontalDivider(
-                    color = Color(0xFF333333),
-                    modifier = Modifier.padding(vertical = 6.dp)
-                )
+            } else {
+                // ========== TRƯỜNG HỢP 2: CHẾ ĐỘ THƯỜNG (PANEL NHỎ Ở DƯỚI) ==========
+                val displayText = translatedText ?: translatedLines.joinToString("\n") { it.translatedText }
 
-                if (isTranslating) {
-                    Box(
-                        modifier = Modifier.fillMaxSize(),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        CircularProgressIndicator(color = Color(0xFF81C784))
-                    }
-                } else {
-                    Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
-                        Text(
-                            text = translatedText ?: "",
-                            color = Color(0xFFF5F5F5),
-                            fontSize = fontSize.sp,
-                            lineHeight = (fontSize * 1.45f).sp
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .fillMaxHeight(0.42f)
+                        .align(Alignment.BottomCenter)
+                        .navigationBarsPadding()
+                        .padding(start = 6.dp, end = 6.dp, bottom = 74.dp),
+                    shape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp),
+                    color = Color(0xF01A1A1A),
+                    shadowElevation = 12.dp
+                ) {
+                    Column(modifier = Modifier.padding(12.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column {
+                                Text(
+                                    text = "Bản dịch trang ${currentPage + 1}",
+                                    color = Color(0xFF81C784),
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 15.sp
+                                )
+                                if (statusNote != null) {
+                                    Text(statusNote!!, color = Color(0xFFB0BEC5), fontSize = 11.sp)
+                                }
+                            }
+                            IconButton(onClick = {
+                                translatedText = null
+                                translatedLines = emptyList()
+                                showTranslationPanel = false
+                            }) {
+                                Icon(
+                                    Icons.Default.Close,
+                                    contentDescription = "Đóng",
+                                    tint = Color(0xFFEF5350)
+                                )
+                            }
+                        }
+                        HorizontalDivider(
+                            color = Color(0xFF333333),
+                            modifier = Modifier.padding(vertical = 6.dp)
                         )
+
+                        if (isTranslating) {
+                            Box(
+                                modifier = Modifier.fillMaxSize(),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                CircularProgressIndicator(color = Color(0xFF81C784))
+                            }
+                        } else {
+                            Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                                Text(
+                                    text = displayText,
+                                    color = Color(0xFFF5F5F5),
+                                    fontSize = fontSize.sp,
+                                    lineHeight = (fontSize * 1.45f).sp
+                                )
+                            }
+                        }
                     }
                 }
             }
         }
-    }
-}
+
         // ===== BOTTOM CONTROL BAR =====
         if (pdfUri != null) {
             Row(
@@ -806,6 +1022,7 @@ if (showTranslationPanel && (translatedLines.isNotEmpty() || isTranslating)) {
                         if (currentPage > 0) {
                             currentPage--
                             translatedText = null
+                            translatedLines = emptyList()
                             statusNote = null
                         }
                     },
@@ -831,6 +1048,7 @@ if (showTranslationPanel && (translatedLines.isNotEmpty() || isTranslating)) {
                                 val next = currentPage + 1
                                 currentPage = next
                                 translatedText = null
+                                translatedLines = emptyList()
                                 statusNote = null
                                 loadPage(uri, next) { bmp ->
                                     translateGivenPage(uri, next, bmp)
@@ -852,6 +1070,7 @@ if (showTranslationPanel && (translatedLines.isNotEmpty() || isTranslating)) {
                         if (currentPage < totalPages - 1) {
                             currentPage++
                             translatedText = null
+                            translatedLines = emptyList()
                             statusNote = null
                         }
                     },
