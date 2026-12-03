@@ -629,88 +629,100 @@ fun PdfTranslatorScreen(
 if (showTranslationPanel && (translatedText != null || isTranslating)) {
 
     if (overlayMode) {
-        // ========== CHẾ ĐỘ OVERLAY: đè lên trang ==========
-        Box(
+        // ===== TRANSLATION OVERLAY / PANEL =====
+if (showTranslationPanel && (translatedLines.isNotEmpty() || isTranslating)) {
+
+    if (overlayMode) {
+        // ========== CHẾ ĐỘ OVERLAY TỪNG DÒNG ==========
+        BoxWithConstraints(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(bottom = 74.dp) // chừa chỗ cho thanh điều khiển dưới
+                .padding(bottom = 74.dp) // Chừa chỗ cho thanh điều khiển dưới
                 .statusBarsPadding()
         ) {
-            // Nền tối bán trong suốt phủ gần hết trang
-            Surface(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(top = 56.dp, start = 8.dp, end = 8.dp, bottom = 8.dp),
-                shape = RoundedCornerShape(16.dp),
-                color = Color(0xE61A1A1A), // đậm hơn một chút để dễ đọc
-                shadowElevation = 16.dp
-            ) {
-                Column(modifier = Modifier.padding(14.dp)) {
-                    // Header
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+            val density = LocalDensity.current
+            val containerWidth = constraints.maxWidth.toFloat()
+            val containerHeight = constraints.maxHeight.toFloat()
+
+            // Tính tỷ lệ scale và phần viền trống (nếu ảnh hiển thị kiểu Fit)
+            val imgW = if (sourceImageSize.width > 0) sourceImageSize.width else containerWidth
+            val imgH = if (sourceImageSize.height > 0) sourceImageSize.height else containerHeight
+            val scale = minOf(containerWidth / imgW, containerHeight / imgH)
+
+            val offsetX = (containerWidth - imgW * scale) / 2f
+            val offsetY = (containerHeight - imgH * scale) / 2f
+
+            if (isTranslating) {
+                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator(color = Color(0xFF81C784))
+                }
+            } else {
+                // Vẽ từng hộp đen bo góc cho mỗi dòng
+                translatedLines.forEach { item ->
+                    val rect = item.boundingBox
+
+                    // Quy đổi tọa độ từ ảnh gốc sang tọa độ màn hình
+                    val leftPx = rect.left * scale + offsetX
+                    val topPx = rect.top * scale + offsetY
+                    val widthPx = rect.width() * scale
+                    val heightPx = rect.height() * scale
+
+                    val leftDp = with(density) { leftPx.toDp() }
+                    val topDp = with(density) { topPx.toDp() }
+                    val widthDp = with(density) { widthPx.toDp() }
+                    val heightDp = with(density) { heightPx.toDp() }
+
+                    // Tính cỡ chữ tự động dựa trên chiều cao của dòng gốc
+                    val autoFontSize = with(density) { (heightPx * 0.72f).toSp() }
+
+                    Box(
+                        modifier = Modifier
+                            .offset(x = leftDp - 2.dp, y = topDp - 1.dp)
+                            .width(widthDp + 4.dp)
+                            .height(heightDp + 2.dp)
+                            .background(
+                                color = Color(0xEB181818), // Nền đen đậm bo góc giống hình
+                                shape = RoundedCornerShape(4.dp)
+                            )
+                            .padding(horizontal = 3.dp),
+                        contentAlignment = Alignment.CenterStart
                     ) {
-                        Column {
-                            Text(
-                                text = "Bản dịch trang ${currentPage + 1}",
-                                color = Color(0xFF81C784),
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 16.sp
-                            )
-                            if (statusNote != null) {
-                                Text(
-                                    statusNote!!,
-                                    color = Color(0xFFB0BEC5),
-                                    fontSize = 12.sp
-                                )
-                            }
-                        }
-                        IconButton(onClick = {
-                            translatedText = null
-                            showTranslationPanel = false
-                        }) {
-                            Icon(
-                                Icons.Default.Close,
-                                contentDescription = "Đóng",
-                                tint = Color(0xFFEF5350)
-                            )
-                        }
+                        Text(
+                            text = item.translatedText,
+                            color = Color.White,
+                            fontSize = autoFontSize,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis // Hoặc dùng BasicText với TextAutoSize (Compose 1.8+)
+                        )
                     }
+                }
 
-                    HorizontalDivider(
-                        color = Color(0xFF333333),
-                        modifier = Modifier.padding(vertical = 8.dp)
+                // Nút đóng (X) nổi ở góc trên bên phải để tắt chế độ dịch
+                IconButton(
+                    onClick = {
+                        translatedLines = emptyList()
+                        showTranslationPanel = false
+                    },
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(12.dp)
+                        .size(36.dp)
+                        .background(Color(0xCC1A1A1A), CircleShape)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Close,
+                        contentDescription = "Đóng",
+                        tint = Color.White,
+                        modifier = Modifier.size(20.dp)
                     )
-
-                    // Nội dung dịch
-                    if (isTranslating) {
-                        Box(
-                            modifier = Modifier.fillMaxSize(),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            CircularProgressIndicator(color = Color(0xFF81C784))
-                        }
-                    } else {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .verticalScroll(rememberScrollState())
-                        ) {
-                            Text(
-                                text = translatedText ?: "",
-                                color = Color(0xFFF5F5F5),
-                                fontSize = fontSize.sp,
-                                lineHeight = (fontSize * 1.5f).sp
-                            )
-                        }
-                    }
                 }
             }
         }
     } else {
-        // ========== CHẾ ĐỘ THƯỜNG: panel nhỏ ở dưới ==========
+               // ========== CHẾ ĐỘ THƯỜNG: panel nhỏ ở dưới ==========
+        // Bạn nối các dòng lại để hiển thị trong panel dưới:
+        // val fullText = translatedLines.joinToString("\n") { it.translatedText }
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
