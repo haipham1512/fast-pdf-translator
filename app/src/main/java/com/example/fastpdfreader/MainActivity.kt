@@ -17,6 +17,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -55,6 +56,8 @@ import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
 import com.tom_roush.pdfbox.pdmodel.PDDocument
 import com.tom_roush.pdfbox.text.PDFTextStripper
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
@@ -102,6 +105,7 @@ fun AppRoot() {
     var enableOcr by remember { mutableStateOf(prefs.getBoolean("enable_ocr", true)) }
     var overlayMode by remember { mutableStateOf(prefs.getBoolean("overlay_mode", true)) }
     var fontSize by remember { mutableFloatStateOf(prefs.getFloat("font_size", 15f)) }
+    var scrollSpeed by remember { mutableFloatStateOf(prefs.getFloat("scroll_speed", 2.5f)) } // trang/giây
 
     when (currentScreen) {
         Screen.Reader -> PdfTranslatorScreen(
@@ -110,6 +114,7 @@ fun AppRoot() {
             enableOcr = enableOcr,
             overlayMode = overlayMode,
             fontSize = fontSize,
+            scrollSpeed = scrollSpeed,
             onOpenSettings = { currentScreen = Screen.Settings }
         )
         Screen.Settings -> SettingsScreen(
@@ -118,6 +123,7 @@ fun AppRoot() {
             enableOcr = enableOcr,
             overlayMode = overlayMode,
             fontSize = fontSize,
+            scrollSpeed = scrollSpeed,
             onSourceLangChange = {
                 sourceLang = it
                 prefs.edit().putString("source_lang", it).apply()
@@ -137,6 +143,10 @@ fun AppRoot() {
             onFontSizeChange = {
                 fontSize = it
                 prefs.edit().putFloat("font_size", it).apply()
+            },
+            onScrollSpeedChange = {
+                scrollSpeed = it
+                prefs.edit().putFloat("scroll_speed", it).apply()
             },
             onBack = { currentScreen = Screen.Reader }
         )
@@ -203,11 +213,13 @@ fun SettingsScreen(
     enableOcr: Boolean,
     overlayMode: Boolean,
     fontSize: Float,
+    scrollSpeed: Float,
     onSourceLangChange: (String) -> Unit,
     onTargetLangChange: (String) -> Unit,
     onEnableOcrChange: (Boolean) -> Unit,
     onOverlayModeChange: (Boolean) -> Unit,
     onFontSizeChange: (Float) -> Unit,
+    onScrollSpeedChange: (Float) -> Unit,
     onBack: () -> Unit
 ) {
     val languages = listOf(
@@ -317,6 +329,16 @@ fun SettingsScreen(
         )
 
         Spacer(modifier = Modifier.height(20.dp))
+        Text("Tốc độ lướt trang khi giữ nút: ${String.format("%.1f", scrollSpeed)} trang/giây", color = Color.White)
+        Slider(
+            value = scrollSpeed,
+            onValueChange = onScrollSpeedChange,
+            valueRange = 1f..6f,
+            steps = 9,
+            colors = SliderDefaults.colors(thumbColor = Color(0xFF4CAF50), activeTrackColor = Color(0xFF4CAF50))
+        )
+
+        Spacer(modifier = Modifier.height(20.dp))
         Text(
             "Lưu ý: Lần đầu chọn cặp ngôn ngữ mới, app sẽ tải model offline (cần mạng).",
             color = Color(0xFF888888),
@@ -384,6 +406,8 @@ private suspend fun recognizeLinesFromBitmap(bitmap: Bitmap): List<Pair<Rect, St
                         }
                     }
                 }
+                // Sắp xếp từ trên xuống để ổn định
+                pairs.sortBy { it.first.top }
                 recognizer.close()
                 if (cont.isActive) cont.resume(pairs)
             }
@@ -423,6 +447,7 @@ fun PdfTranslatorScreen(
     enableOcr: Boolean,
     overlayMode: Boolean,
     fontSize: Float,
+    scrollSpeed: Float,
     onOpenSettings: () -> Unit
 ) {
     val context = LocalContext.current
@@ -452,9 +477,43 @@ fun PdfTranslatorScreen(
     var isScrubbing by remember { mutableStateOf(false) }
     var sliderValue by remember { mutableFloatStateOf(0f) }
 
+    // Long press scroll
+    var isHoldingPrev by remember { mutableStateOf(false) }
+    var isHoldingNext by remember { mutableStateOf(false) }
+
     LaunchedEffect(currentPage) {
         if (!isScrubbing) {
             sliderValue = currentPage.toFloat()
+        }
+    }
+
+    // Long press Prev
+    LaunchedEffect(isHoldingPrev) {
+        if (isHoldingPrev) {
+            while (isActive && isHoldingPrev) {
+                if (currentPage > 0) {
+                    currentPage--
+                    translatedText = null
+                    translatedLines = emptyList()
+                    statusNote = null
+                }
+                delay((1000 / scrollSpeed).toLong().coerceAtLeast(80))
+            }
+        }
+    }
+
+    // Long press Next
+    LaunchedEffect(isHoldingNext) {
+        if (isHoldingNext) {
+            while (isActive && isHoldingNext) {
+                if (currentPage < totalPages - 1) {
+                    currentPage++
+                    translatedText = null
+                    translatedLines = emptyList()
+                    statusNote = null
+                }
+                delay((1000 / scrollSpeed).toLong().coerceAtLeast(80))
+            }
         }
     }
 
@@ -556,7 +615,6 @@ fun PdfTranslatorScreen(
                 }
 
                 if (overlayMode) {
-                    // ===== LUÔN DÙNG OCR ĐỂ LẤY VỊ TRÍ CHÍNH XÁC =====
                     if (bmp == null) {
                         withContext(Dispatchers.Main) {
                             statusNote = null
@@ -591,7 +649,6 @@ fun PdfTranslatorScreen(
                         isTranslating = false
                     }
                 } else {
-                    // Chế độ bảng dưới (không overlay)
                     var textToTranslate = extractTextFromPdfPage(context, uri, pageIndex)
                     var sourceMode = "Text PDF"
 
@@ -759,15 +816,27 @@ fun PdfTranslatorScreen(
             }
         }
 
-        // ===== SLIDER =====
+        // ===== SLIDER + HIỆN SỐ TRANG KHI KÉO =====
         if (pdfUri != null && totalPages > 1) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .align(Alignment.TopCenter)
                     .statusBarsPadding()
-                    .padding(top = 48.dp)
+                    .padding(top = 48.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
             ) {
+                // Hiện số trang khi đang kéo
+                if (isScrubbing) {
+                    Text(
+                        text = "Trang ${sliderValue.toInt() + 1} / $totalPages",
+                        color = Color(0xFF81C784),
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 13.sp,
+                        modifier = Modifier.padding(bottom = 4.dp)
+                    )
+                }
+
                 Slider(
                     value = sliderValue,
                     onValueChange = {
@@ -895,21 +964,21 @@ fun PdfTranslatorScreen(
                                 val widthDp = with(density) { widthPx.toDp() }
                                 val heightDp = with(density) { heightPx.toDp() }
 
-                                // Cỡ chữ lớn hơn, dễ đọc
+                                // Hộp sát hơn, chữ lớn hơn, nền tối hơn
                                 val autoFontSize = with(density) {
-                                    (heightPx * 0.82f).coerceIn(15f, 22f).toSp()
+                                    (heightPx * 0.78f).coerceIn(14f, 20f).toSp()
                                 }
 
                                 Box(
                                     modifier = Modifier
-                                        .offset(x = leftDp - 4.dp, y = topDp - 3.dp)
-                                        .width(widthDp + 8.dp)
-                                        .height((heightDp + 8.dp).coerceAtLeast(22.dp))
+                                        .offset(x = leftDp - 2.dp, y = topDp - 1.dp)
+                                        .width(widthDp + 4.dp)
+                                        .height((heightDp + 4.dp).coerceAtLeast(20.dp))
                                         .background(
-                                            color = Color(0xF2181818),
-                                            shape = RoundedCornerShape(5.dp)
+                                            color = Color(0xF20D0D0D), // nền tối hơn, sạch hơn
+                                            shape = RoundedCornerShape(3.dp)
                                         )
-                                        .padding(horizontal = 5.dp, vertical = 3.dp),
+                                        .padding(horizontal = 4.dp, vertical = 2.dp),
                                     contentAlignment = Alignment.CenterStart
                                 ) {
                                     Text(
@@ -919,13 +988,13 @@ fun PdfTranslatorScreen(
                                         maxLines = 2,
                                         softWrap = true,
                                         overflow = TextOverflow.Ellipsis,
-                                        lineHeight = autoFontSize * 1.2f
+                                        lineHeight = autoFontSize * 1.15f
                                     )
                                 }
                             }
                         }
 
-                        // Nút X đưa xuống thấp hơn, tránh thanh slider
+                        // Nút X
                         IconButton(
                             onClick = {
                                 translatedLines = emptyList()
@@ -934,7 +1003,7 @@ fun PdfTranslatorScreen(
                             },
                             modifier = Modifier
                                 .align(Alignment.TopEnd)
-                                .padding(top = 100.dp, end = 14.dp)   // ← đã hạ xuống
+                                .padding(top = 100.dp, end = 14.dp)
                                 .size(40.dp)
                                 .background(Color(0xDD1A1A1A), CircleShape)
                         ) {
@@ -1058,6 +1127,7 @@ fun PdfTranslatorScreen(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                // Nút Prev - hỗ trợ giữ để lướt
                 OutlinedButton(
                     onClick = {
                         if (currentPage > 0) {
@@ -1067,7 +1137,17 @@ fun PdfTranslatorScreen(
                             statusNote = null
                         }
                     },
-                    modifier = Modifier.fillMaxHeight(),
+                    modifier = Modifier
+                        .fillMaxHeight()
+                        .pointerInput(Unit) {
+                            detectTapGestures(
+                                onPress = {
+                                    isHoldingPrev = true
+                                    tryAwaitRelease()
+                                    isHoldingPrev = false
+                                }
+                            )
+                        },
                     contentPadding = PaddingValues(horizontal = 10.dp)
                 ) {
                     Icon(Icons.Default.NavigateBefore, contentDescription = "Trang trước", tint = Color.White)
@@ -1106,6 +1186,7 @@ fun PdfTranslatorScreen(
                     Text("Trang sau + Dịch", fontSize = 12.sp, fontWeight = FontWeight.Bold)
                 }
 
+                // Nút Next - hỗ trợ giữ để lướt
                 OutlinedButton(
                     onClick = {
                         if (currentPage < totalPages - 1) {
@@ -1115,7 +1196,17 @@ fun PdfTranslatorScreen(
                             statusNote = null
                         }
                     },
-                    modifier = Modifier.fillMaxHeight(),
+                    modifier = Modifier
+                        .fillMaxHeight()
+                        .pointerInput(Unit) {
+                            detectTapGestures(
+                                onPress = {
+                                    isHoldingNext = true
+                                    tryAwaitRelease()
+                                    isHoldingNext = false
+                                }
+                            )
+                        },
                     contentPadding = PaddingValues(horizontal = 10.dp)
                 ) {
                     Icon(Icons.Default.NavigateNext, contentDescription = "Trang sau", tint = Color.White)
