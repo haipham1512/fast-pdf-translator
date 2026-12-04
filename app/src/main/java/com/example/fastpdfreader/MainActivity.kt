@@ -296,7 +296,7 @@ fun SettingsScreen(
         ) {
             Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
                 Text("Ưu tiên Google Translate Online", color = Color.White)
-                Text("Có mạng → Online (tốt hơn). Mất mạng → Offline tự động", color = Color(0xFF888888), fontSize = 12.sp)
+                Text("Có mạng → Online (tốt hơn). Mất mạng → Offline", color = Color(0xFF888888), fontSize = 12.sp)
             }
             Switch(
                 checked = preferOnline,
@@ -332,7 +332,7 @@ fun SettingsScreen(
         ) {
             Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
                 Text("Chế độ Overlay", color = Color.White)
-                Text("Hiện bản dịch đè lên từng đoạn", color = Color(0xFF888888), fontSize = 12.sp)
+                Text("Hiện bản dịch đè lên trang", color = Color(0xFF888888), fontSize = 12.sp)
             }
             Switch(
                 checked = overlayMode,
@@ -361,14 +361,6 @@ fun SettingsScreen(
         )
 
         Spacer(modifier = Modifier.height(24.dp))
-        Text(
-            "• Có mạng + bật Online → dùng Google Translate (chất lượng cao)\n" +
-                    "• Mất mạng → tự chuyển sang ML Kit Offline\n" +
-                    "• Overlay đã gộp đoạn để dịch mượt hơn",
-            color = Color(0xFF888888),
-            fontSize = 13.sp,
-            lineHeight = 18.sp
-        )
     }
 }
 
@@ -446,7 +438,7 @@ private fun translateOnlineSingle(
     }
 }
 
-// ==================== TEXT EXTRACTION & GROUPING ====================
+// ==================== TEXT EXTRACTION ====================
 
 private suspend fun extractTextFromPdfPage(context: Context, uri: Uri, pageIndex: Int): String =
     withContext(Dispatchers.IO) {
@@ -498,6 +490,8 @@ private suspend fun recognizeLinesFromBitmap(bitmap: Bitmap): List<Pair<Rect, St
                             }
                         }
                     }
+                    // Sắp xếp từ trên xuống
+                    lines.sortBy { it.first.top }
                     cont.resume(lines)
                 }
                 .addOnFailureListener {
@@ -507,31 +501,27 @@ private suspend fun recognizeLinesFromBitmap(bitmap: Bitmap): List<Pair<Rect, St
     }
 
 /**
- * Gộp các dòng gần nhau thành đoạn để dịch có ngữ cảnh.
- * Nhưng vẫn giữ khá nhiều đoạn nhỏ để hiển thị đẹp.
+ * Gộp RẤT NHẸ – chỉ gộp những dòng sát nhau thật sự (gần như từng dòng)
+ * để giống style của Screen Translate
  */
-private fun groupLinesIntoParagraphs(
-    rawLines: List<Pair<Rect, String>>,
-    maxVerticalGapRatio: Float = 1.35f
+private fun groupLinesLightly(
+    rawLines: List<Pair<Rect, String>>
 ): List<Pair<Rect, String>> {
     if (rawLines.isEmpty()) return emptyList()
 
     val sorted = rawLines.sortedWith(compareBy({ it.first.top }, { it.first.left }))
+    val result = mutableListOf<Pair<Rect, String>>()
 
-    val paragraphs = mutableListOf<Pair<Rect, String>>()
     var currentBox = sorted[0].first
     var currentText = sorted[0].second
-    var avgHeight = currentBox.height().toFloat()
+    var lastHeight = currentBox.height().toFloat()
 
     for (i in 1 until sorted.size) {
         val (box, text) = sorted[i]
-        val verticalGap = box.top - currentBox.bottom
-        val threshold = avgHeight * maxVerticalGapRatio
+        val gap = box.top - currentBox.bottom
 
-        val horizontalOverlap = min(currentBox.right, box.right) - max(currentBox.left, box.left)
-        val similarColumn = horizontalOverlap > min(currentBox.width(), box.width()) * 0.25f
-
-        if (verticalGap >= 0 && verticalGap <= threshold && similarColumn) {
+        // Chỉ gộp nếu khoảng cách rất nhỏ (gần như cùng dòng hoặc dòng sát)
+        if (gap >= 0 && gap < lastHeight * 0.55f) {
             currentBox = Rect(
                 min(currentBox.left, box.left),
                 min(currentBox.top, box.top),
@@ -539,16 +529,16 @@ private fun groupLinesIntoParagraphs(
                 max(currentBox.bottom, box.bottom)
             )
             currentText += " " + text
-            avgHeight = (avgHeight + box.height()) / 2f
+            lastHeight = (lastHeight + box.height()) / 2f
         } else {
-            paragraphs.add(currentBox to currentText.trim())
+            result.add(currentBox to currentText.trim())
             currentBox = box
             currentText = text
-            avgHeight = box.height().toFloat()
+            lastHeight = box.height().toFloat()
         }
     }
-    paragraphs.add(currentBox to currentText.trim())
-    return paragraphs
+    result.add(currentBox to currentText.trim())
+    return result
 }
 
 private suspend fun translateWithFallback(
@@ -586,7 +576,8 @@ private suspend fun translateLinePairs(
     preferOnline: Boolean,
     context: Context
 ): List<TranslatedLineItem> {
-    val groups = groupLinesIntoParagraphs(rawLines)
+    // Dùng gộp nhẹ
+    val groups = groupLinesLightly(rawLines)
     val result = mutableListOf<TranslatedLineItem>()
 
     for ((rect, text) in groups) {
@@ -647,7 +638,6 @@ fun PdfTranslatorScreen(
         if (!isScrubbing) sliderValue = currentPage.toFloat()
     }
 
-    // Long press Prev
     LaunchedEffect(isHoldingPrev) {
         if (isHoldingPrev) {
             delay(280)
@@ -663,7 +653,6 @@ fun PdfTranslatorScreen(
         }
     }
 
-    // Long press Next
     LaunchedEffect(isHoldingNext) {
         if (isHoldingNext) {
             delay(280)
@@ -696,7 +685,6 @@ fun PdfTranslatorScreen(
             }
             .addOnFailureListener {
                 modelStatus = "Lỗi tải model"
-                Toast.makeText(context, "Cần mạng để tải model lần đầu", Toast.LENGTH_LONG).show()
             }
     }
 
@@ -770,10 +758,6 @@ fun PdfTranslatorScreen(
     }
 
     fun translateGivenPage(uri: Uri, pageIndex: Int, bitmapHint: Bitmap? = null) {
-        if (!isModelReady && !preferOnline) {
-            Toast.makeText(context, modelStatus, Toast.LENGTH_SHORT).show()
-            return
-        }
         isTranslating = true
         statusNote = "Đang đọc chữ..."
         showTranslationPanel = true
@@ -941,7 +925,6 @@ fun PdfTranslatorScreen(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            // ← BẤM VÀO ĐÂY ĐỂ NHẢY TRANG
             Text(
                 text = if (totalPages > 0) "Trang ${currentPage + 1} / $totalPages" else "Fast PDF Translator",
                 color = Color.White,
@@ -969,7 +952,7 @@ fun PdfTranslatorScreen(
             }
         }
 
-        // ===== SLIDER + HIỆN SỐ TRANG KHI KÉO =====
+        // ===== SLIDER =====
         if (totalPages > 1) {
             Column(
                 modifier = Modifier
@@ -978,7 +961,6 @@ fun PdfTranslatorScreen(
                     .padding(top = 48.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                // Hiện số trang khi đang kéo
                 if (isScrubbing) {
                     Text(
                         text = "Trang ${sliderValue.toInt() + 1} / $totalPages",
@@ -1017,7 +999,7 @@ fun PdfTranslatorScreen(
             }
         }
 
-        // ===== OVERLAY =====
+        // ===== OVERLAY – STYLE GẦN GIỐNG SCREEN TRANSLATE =====
         if (overlayMode && pageBitmap != null) {
             BoxWithConstraints(
                 modifier = Modifier
@@ -1065,39 +1047,40 @@ fun PdfTranslatorScreen(
                             val widthDp = with(density) { widthPx.toDp() }
                             val heightDp = with(density) { heightPx.toDp() }
 
-                            // Font size dựa theo chiều cao gốc
+                            // Font size dễ đọc hơn (giống app kia)
                             val autoFontSize = with(density) {
-                                (heightPx * 0.68f).coerceIn(12f, 18f).toSp()
+                                (heightPx * 0.78f).coerceIn(13.5f, 18.5f).toSp()
                             }
 
                             Box(
                                 modifier = Modifier
-                                    .offset(x = leftDp, y = topDp)
-                                    .width(widthDp.coerceAtLeast(24.dp))
-                                    .heightIn(min = heightDp.coerceAtLeast(18.dp))
+                                    .offset(x = leftDp - 1.dp, y = topDp - 1.dp)
+                                    .width(widthDp + 2.dp)
+                                    .heightIn(min = (heightDp + 2.dp).coerceAtLeast(20.dp))
                                     .background(
-                                        color = Color(0xE6101010),
-                                        shape = RoundedCornerShape(3.dp)
+                                        // Màu gần giống Screen Translate
+                                        color = Color(0xD91C1C1C),
+                                        shape = RoundedCornerShape(2.dp)
                                     )
-                                    .padding(horizontal = 5.dp, vertical = 3.dp)
+                                    .padding(horizontal = 4.dp, vertical = 2.dp)
                             ) {
                                 Text(
                                     text = item.translatedText,
-                                    color = Color(0xFFF5F5F5),
+                                    color = Color(0xFFF8F8F8),
                                     fontSize = autoFontSize,
-                                    lineHeight = (autoFontSize.value * 1.28f).sp,
-                                    maxLines = 12,               // cho phép nhiều dòng
-                                    overflow = TextOverflow.Clip  // không dùng Ellipsis nữa
+                                    lineHeight = (autoFontSize.value * 1.22f).sp,
+                                    maxLines = 6,
+                                    overflow = TextOverflow.Clip
                                 )
                             }
                         }
                     }
 
-                    // ===== NÚT X ĐƯA XUỐNG DƯỚI THANH SLIDER =====
+                    // Nút X
                     Box(
                         modifier = Modifier
                             .align(Alignment.TopEnd)
-                            .padding(top = 108.dp, end = 14.dp)   // ← đã hạ xuống
+                            .padding(top = 108.dp, end = 14.dp)
                             .size(38.dp)
                             .background(Color(0xCC1A1A1A), CircleShape)
                             .clickable {
@@ -1117,7 +1100,6 @@ fun PdfTranslatorScreen(
                 }
             }
         } else if (!overlayMode && (translatedText != null || isTranslating)) {
-            // Panel dưới (không overlay)
             Surface(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1187,7 +1169,6 @@ fun PdfTranslatorScreen(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                // Prev
                 Box(
                     modifier = Modifier
                         .fillMaxHeight()
@@ -1265,7 +1246,6 @@ fun PdfTranslatorScreen(
                     Text("Trang sau + Dịch", fontSize = 12.sp, fontWeight = FontWeight.Bold)
                 }
 
-                // Next
                 Box(
                     modifier = Modifier
                         .fillMaxHeight()
@@ -1302,7 +1282,7 @@ fun PdfTranslatorScreen(
             }
         }
 
-        // Recent dialog
+        // Recent + Page jump dialogs (giữ nguyên)
         if (showRecentDialog) {
             AlertDialog(
                 onDismissRequest = { showRecentDialog = false },
@@ -1343,7 +1323,6 @@ fun PdfTranslatorScreen(
             )
         }
 
-        // Page jump dialog
         if (showPageJumpDialog) {
             AlertDialog(
                 onDismissRequest = { showPageJumpDialog = false },
