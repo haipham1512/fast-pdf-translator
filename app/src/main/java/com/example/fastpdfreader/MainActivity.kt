@@ -8,6 +8,7 @@ import android.graphics.pdf.PdfRenderer
 import android.net.Uri
 import android.os.Bundle
 import android.os.ParcelFileDescriptor
+import android.provider.OpenableColumns
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -16,9 +17,11 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -61,12 +64,20 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
 data class TranslatedLineItem(
     val boundingBox: Rect,
     val translatedText: String
+)
+
+data class RecentFile(
+    val uri: String,
+    val name: String,
+    val time: Long
 )
 
 class MainActivity : ComponentActivity() {
@@ -105,7 +116,7 @@ fun AppRoot() {
     var enableOcr by remember { mutableStateOf(prefs.getBoolean("enable_ocr", true)) }
     var overlayMode by remember { mutableStateOf(prefs.getBoolean("overlay_mode", true)) }
     var fontSize by remember { mutableFloatStateOf(prefs.getFloat("font_size", 15f)) }
-    var scrollSpeed by remember { mutableFloatStateOf(prefs.getFloat("scroll_speed", 2.5f)) } // trang/giây
+    var scrollSpeed by remember { mutableFloatStateOf(prefs.getFloat("scroll_speed", 2.5f)) }
 
     when (currentScreen) {
         Screen.Reader -> PdfTranslatorScreen(
@@ -244,47 +255,25 @@ fun SettingsScreen(
             .verticalScroll(rememberScrollState())
             .padding(16.dp)
     ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.fillMaxWidth()
-        ) {
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
             IconButton(onClick = onBack) {
                 Icon(Icons.Default.ArrowBack, contentDescription = "Back", tint = Color.White)
             }
-            Text(
-                "Cài đặt",
-                color = Color.White,
-                fontSize = 22.sp,
-                fontWeight = FontWeight.Bold
-            )
+            Text("Cài đặt", color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Bold)
         }
 
         Spacer(modifier = Modifier.height(16.dp))
 
-        LanguageDropdown(
-            label = "Ngôn ngữ nguồn",
-            selectedCode = sourceLang,
-            languages = languages,
-            onSelect = onSourceLangChange
-        )
-
+        LanguageDropdown("Ngôn ngữ nguồn", sourceLang, languages, onSourceLangChange)
         Spacer(modifier = Modifier.height(16.dp))
-
-        LanguageDropdown(
-            label = "Ngôn ngữ đích",
-            selectedCode = targetLang,
-            languages = languages,
-            onSelect = onTargetLangChange
-        )
+        LanguageDropdown("Ngôn ngữ đích", targetLang, languages, onTargetLangChange)
 
         Spacer(modifier = Modifier.height(20.dp))
         HorizontalDivider(color = Color(0xFF333333))
         Spacer(modifier = Modifier.height(16.dp))
 
         Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clickable { onEnableOcrChange(!enableOcr) },
+            modifier = Modifier.fillMaxWidth().clickable { onEnableOcrChange(!enableOcr) },
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -292,60 +281,82 @@ fun SettingsScreen(
                 Text("Bật OCR (trang scan)", color = Color.White)
                 Text("Nhận diện chữ khi PDF không có text", color = Color(0xFF888888), fontSize = 12.sp)
             }
-            Switch(
-                checked = enableOcr,
-                onCheckedChange = onEnableOcrChange,
-                colors = SwitchDefaults.colors(checkedTrackColor = Color(0xFF4CAF50))
-            )
+            Switch(checked = enableOcr, onCheckedChange = onEnableOcrChange,
+                colors = SwitchDefaults.colors(checkedTrackColor = Color(0xFF4CAF50)))
         }
 
         Spacer(modifier = Modifier.height(16.dp))
 
         Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clickable { onOverlayModeChange(!overlayMode) },
+            modifier = Modifier.fillMaxWidth().clickable { onOverlayModeChange(!overlayMode) },
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
             Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
                 Text("Chế độ Overlay", color = Color.White)
-                Text("Hiện bản dịch đè lên từng dòng trên trang", color = Color(0xFF888888), fontSize = 12.sp)
+                Text("Hiện bản dịch đè lên từng dòng", color = Color(0xFF888888), fontSize = 12.sp)
             }
-            Switch(
-                checked = overlayMode,
-                onCheckedChange = onOverlayModeChange,
-                colors = SwitchDefaults.colors(checkedTrackColor = Color(0xFF4CAF50))
-            )
+            Switch(checked = overlayMode, onCheckedChange = onOverlayModeChange,
+                colors = SwitchDefaults.colors(checkedTrackColor = Color(0xFF4CAF50)))
         }
 
         Spacer(modifier = Modifier.height(20.dp))
-        Text("Cỡ chữ bản dịch (chế độ bảng dưới): ${fontSize.toInt()}sp", color = Color.White)
-        Slider(
-            value = fontSize,
-            onValueChange = onFontSizeChange,
-            valueRange = 12f..22f,
-            colors = SliderDefaults.colors(thumbColor = Color(0xFF4CAF50), activeTrackColor = Color(0xFF4CAF50))
-        )
+        Text("Cỡ chữ bảng dưới: ${fontSize.toInt()}sp", color = Color.White)
+        Slider(value = fontSize, onValueChange = onFontSizeChange, valueRange = 12f..22f,
+            colors = SliderDefaults.colors(thumbColor = Color(0xFF4CAF50), activeTrackColor = Color(0xFF4CAF50)))
 
         Spacer(modifier = Modifier.height(20.dp))
-        Text("Tốc độ lướt trang khi giữ nút: ${String.format("%.1f", scrollSpeed)} trang/giây", color = Color.White)
-        Slider(
-            value = scrollSpeed,
-            onValueChange = onScrollSpeedChange,
-            valueRange = 1f..6f,
-            steps = 9,
-            colors = SliderDefaults.colors(thumbColor = Color(0xFF4CAF50), activeTrackColor = Color(0xFF4CAF50))
-        )
+        Text("Tốc độ lướt trang: ${String.format("%.1f", scrollSpeed)} trang/giây", color = Color.White)
+        Slider(value = scrollSpeed, onValueChange = onScrollSpeedChange, valueRange = 1f..6f, steps = 9,
+            colors = SliderDefaults.colors(thumbColor = Color(0xFF4CAF50), activeTrackColor = Color(0xFF4CAF50)))
 
-        Spacer(modifier = Modifier.height(20.dp))
-        Text(
-            "Lưu ý: Lần đầu chọn cặp ngôn ngữ mới, app sẽ tải model offline (cần mạng).",
-            color = Color(0xFF888888),
-            fontSize = 12.sp
-        )
         Spacer(modifier = Modifier.height(24.dp))
     }
+}
+
+// ===== Recent Files helpers =====
+private fun loadRecentFiles(prefs: android.content.SharedPreferences): List<RecentFile> {
+    val json = prefs.getString("recent_files", "[]") ?: "[]"
+    return try {
+        val arr = JSONArray(json)
+        val list = mutableListOf<RecentFile>()
+        for (i in 0 until arr.length()) {
+            val obj = arr.getJSONObject(i)
+            list.add(RecentFile(obj.getString("uri"), obj.getString("name"), obj.getLong("time")))
+        }
+        list.sortedByDescending { it.time }
+    } catch (_: Exception) {
+        emptyList()
+    }
+}
+
+private fun saveRecentFile(prefs: android.content.SharedPreferences, uri: String, name: String) {
+    val list = loadRecentFiles(prefs).toMutableList()
+    list.removeAll { it.uri == uri }
+    list.add(0, RecentFile(uri, name, System.currentTimeMillis()))
+    val limited = list.take(15)
+    val arr = JSONArray()
+    limited.forEach {
+        val obj = JSONObject()
+        obj.put("uri", it.uri)
+        obj.put("name", it.name)
+        obj.put("time", it.time)
+        arr.put(obj)
+    }
+    prefs.edit().putString("recent_files", arr.toString()).apply()
+}
+
+private fun getFileName(context: Context, uri: Uri): String {
+    var name = "PDF"
+    try {
+        context.contentResolver.query(uri, null, null, null, null)?.use { cursor ->
+            val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+            if (idx >= 0 && cursor.moveToFirst()) {
+                name = cursor.getString(idx) ?: "PDF"
+            }
+        }
+    } catch (_: Exception) {}
+    return name
 }
 
 private suspend fun extractTextFromPdfPage(context: Context, uri: Uri, pageIndex: Int): String =
@@ -406,7 +417,6 @@ private suspend fun recognizeLinesFromBitmap(bitmap: Bitmap): List<Pair<Rect, St
                         }
                     }
                 }
-                // Sắp xếp từ trên xuống để ổn định
                 pairs.sortBy { it.first.top }
                 recognizer.close()
                 if (cont.isActive) cont.resume(pairs)
@@ -477,14 +487,13 @@ fun PdfTranslatorScreen(
     var isScrubbing by remember { mutableStateOf(false) }
     var sliderValue by remember { mutableFloatStateOf(0f) }
 
-    // Long press scroll
     var isHoldingPrev by remember { mutableStateOf(false) }
     var isHoldingNext by remember { mutableStateOf(false) }
+    var showRecentDialog by remember { mutableStateOf(false) }
+    var recentFiles by remember { mutableStateOf(loadRecentFiles(prefs)) }
 
     LaunchedEffect(currentPage) {
-        if (!isScrubbing) {
-            sliderValue = currentPage.toFloat()
-        }
+        if (!isScrubbing) sliderValue = currentPage.toFloat()
     }
 
     // Long press Prev
@@ -497,7 +506,7 @@ fun PdfTranslatorScreen(
                     translatedLines = emptyList()
                     statusNote = null
                 }
-                delay((1000 / scrollSpeed).toLong().coerceAtLeast(80))
+                delay((1000 / scrollSpeed).toLong().coerceAtLeast(100))
             }
         }
     }
@@ -512,7 +521,7 @@ fun PdfTranslatorScreen(
                     translatedLines = emptyList()
                     statusNote = null
                 }
-                delay((1000 / scrollSpeed).toLong().coerceAtLeast(80))
+                delay((1000 / scrollSpeed).toLong().coerceAtLeast(100))
             }
         }
     }
@@ -527,8 +536,7 @@ fun PdfTranslatorScreen(
             .build()
         val t = Translation.getClient(options)
         translator = t
-        val conditions = DownloadConditions.Builder().build()
-        t.downloadModelIfNeeded(conditions)
+        t.downloadModelIfNeeded(DownloadConditions.Builder().build())
             .addOnSuccessListener {
                 isModelReady = true
                 modelStatus = "Model sẵn sàng"
@@ -551,7 +559,7 @@ fun PdfTranslatorScreen(
     }
 
     fun renderPdfPageSync(uri: Uri, pageIndex: Int): Pair<Bitmap?, Int> {
-        val pfd: ParcelFileDescriptor? = context.contentResolver.openFileDescriptor(uri, "r")
+        val pfd = context.contentResolver.openFileDescriptor(uri, "r")
         pfd?.use { descriptor ->
             val renderer = PdfRenderer(descriptor)
             val count = renderer.pageCount
@@ -581,11 +589,7 @@ fun PdfTranslatorScreen(
                     totalPages = count
                     currentPage = safeIndex
                     pageBitmap = bitmap
-                    sourceImageSize = if (bitmap != null) {
-                        IntSize(bitmap.width, bitmap.height)
-                    } else {
-                        IntSize.Zero
-                    }
+                    sourceImageSize = if (bitmap != null) IntSize(bitmap.width, bitmap.height) else IntSize.Zero
                     if (bitmap != null) onRendered?.invoke(bitmap)
                 }
             } catch (_: Exception) {
@@ -594,6 +598,22 @@ fun PdfTranslatorScreen(
                 }
             }
         }
+    }
+
+    fun openPdf(uri: Uri) {
+        try {
+            context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        } catch (_: Exception) {}
+        val name = getFileName(context, uri)
+        saveRecentFile(prefs, uri.toString(), name)
+        recentFiles = loadRecentFiles(prefs)
+        prefs.edit().putString("last_uri", uri.toString()).apply()
+        pdfUri = uri
+        currentPage = prefs.getInt("page_$uri", 0)
+        translatedText = null
+        translatedLines = emptyList()
+        statusNote = null
+        showRecentDialog = false
     }
 
     fun translateGivenPage(uri: Uri, pageIndex: Int, bitmapHint: Bitmap? = null) {
@@ -626,26 +646,23 @@ fun PdfTranslatorScreen(
                     }
 
                     withContext(Dispatchers.Main) { statusNote = "Đang OCR + dịch..." }
-
                     val rawLines = recognizeLinesFromBitmap(bmp)
 
                     if (rawLines.isEmpty()) {
                         withContext(Dispatchers.Main) {
                             statusNote = null
                             translatedLines = emptyList()
-                            translatedText = "Không nhận diện được chữ trên trang này."
+                            translatedText = "Không nhận diện được chữ."
                             isTranslating = false
                         }
                         return@launch
                     }
 
                     val items = translateLinePairs(translator!!, rawLines)
-                    val joined = items.joinToString("\n") { it.translatedText }
-
                     withContext(Dispatchers.Main) {
                         statusNote = "Nguồn: OCR"
                         translatedLines = items
-                        translatedText = joined
+                        translatedText = items.joinToString("\n") { it.translatedText }
                         isTranslating = false
                     }
                 } else {
@@ -662,14 +679,13 @@ fun PdfTranslatorScreen(
                         withContext(Dispatchers.Main) {
                             statusNote = null
                             translatedLines = emptyList()
-                            translatedText = "Không nhận diện được chữ trên trang này."
+                            translatedText = "Không nhận diện được chữ."
                             isTranslating = false
                         }
                         return@launch
                     }
 
                     withContext(Dispatchers.Main) { statusNote = "Đang dịch ($sourceMode)..." }
-
                     translator!!.translate(textToTranslate)
                         .addOnSuccessListener { result ->
                             statusNote = "Nguồn: $sourceMode"
@@ -688,7 +704,7 @@ fun PdfTranslatorScreen(
                 withContext(Dispatchers.Main) {
                     statusNote = null
                     translatedLines = emptyList()
-                    translatedText = "Lỗi xử lý: ${e.localizedMessage}"
+                    translatedText = "Lỗi: ${e.localizedMessage}"
                     isTranslating = false
                 }
             }
@@ -704,19 +720,7 @@ fun PdfTranslatorScreen(
     val filePicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri: Uri? ->
-        uri?.let {
-            try {
-                context.contentResolver.takePersistableUriPermission(
-                    it, Intent.FLAG_GRANT_READ_URI_PERMISSION
-                )
-            } catch (_: Exception) {}
-            prefs.edit().putString("last_uri", it.toString()).apply()
-            pdfUri = it
-            currentPage = prefs.getInt("page_$it", 0)
-            translatedText = null
-            translatedLines = emptyList()
-            statusNote = null
-        }
+        uri?.let { openPdf(it) }
     }
 
     Box(modifier = Modifier.fillMaxSize().background(Color(0xFF0D0D0D))) {
@@ -767,6 +771,10 @@ fun PdfTranslatorScreen(
                 ) {
                     Text("Chọn file PDF")
                 }
+                Spacer(modifier = Modifier.height(12.dp))
+                TextButton(onClick = { showRecentDialog = true }) {
+                    Text("Xem lịch sử file", color = Color(0xFF81C784))
+                }
             }
         }
 
@@ -804,19 +812,22 @@ fun PdfTranslatorScreen(
                         scale = 1f
                         offset = Offset.Zero
                     }) {
-                        Icon(Icons.Default.ZoomOutMap, contentDescription = "Reset zoom", tint = Color.White)
+                        Icon(Icons.Default.ZoomOutMap, contentDescription = null, tint = Color.White)
                     }
                 }
+                IconButton(onClick = { showRecentDialog = true }) {
+                    Icon(Icons.Default.History, contentDescription = "Lịch sử", tint = Color.White)
+                }
                 IconButton(onClick = { filePicker.launch(arrayOf("application/pdf")) }) {
-                    Icon(Icons.Default.FolderOpen, contentDescription = "Open PDF", tint = Color.White)
+                    Icon(Icons.Default.FolderOpen, contentDescription = null, tint = Color.White)
                 }
                 IconButton(onClick = onOpenSettings) {
-                    Icon(Icons.Default.Settings, contentDescription = "Settings", tint = Color.White)
+                    Icon(Icons.Default.Settings, contentDescription = null, tint = Color.White)
                 }
             }
         }
 
-        // ===== SLIDER + HIỆN SỐ TRANG KHI KÉO =====
+        // ===== SLIDER =====
         if (pdfUri != null && totalPages > 1) {
             Column(
                 modifier = Modifier
@@ -826,7 +837,6 @@ fun PdfTranslatorScreen(
                     .padding(top = 48.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                // Hiện số trang khi đang kéo
                 if (isScrubbing) {
                     Text(
                         text = "Trang ${sliderValue.toInt() + 1} / $totalPages",
@@ -836,7 +846,6 @@ fun PdfTranslatorScreen(
                         modifier = Modifier.padding(bottom = 4.dp)
                     )
                 }
-
                 Slider(
                     value = sliderValue,
                     onValueChange = {
@@ -855,9 +864,7 @@ fun PdfTranslatorScreen(
                     },
                     valueRange = 0f..(totalPages - 1).coerceAtLeast(0).toFloat(),
                     steps = (totalPages - 2).coerceAtLeast(0),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp),
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
                     colors = SliderDefaults.colors(
                         thumbColor = Color(0xFF4CAF50),
                         activeTrackColor = Color(0xFF4CAF50),
@@ -867,7 +874,49 @@ fun PdfTranslatorScreen(
             }
         }
 
-        // ===== DIALOG NHẢY TRANG =====
+        // ===== RECENT FILES DIALOG =====
+        if (showRecentDialog) {
+            AlertDialog(
+                onDismissRequest = { showRecentDialog = false },
+                title = { Text("Lịch sử file", color = Color.White) },
+                text = {
+                    if (recentFiles.isEmpty()) {
+                        Text("Chưa có file nào", color = Color(0xFFAAAAAA))
+                    } else {
+                        LazyColumn(modifier = Modifier.heightIn(max = 400.dp)) {
+                            items(recentFiles) { file ->
+                                Text(
+                                    text = file.name,
+                                    color = Color.White,
+                                    fontSize = 15.sp,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable {
+                                            try {
+                                                openPdf(Uri.parse(file.uri))
+                                            } catch (_: Exception) {
+                                                Toast.makeText(context, "Không mở được file này", Toast.LENGTH_SHORT).show()
+                                            }
+                                        }
+                                        .padding(vertical = 12.dp)
+                                )
+                                HorizontalDivider(color = Color(0xFF333333))
+                            }
+                        }
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = { showRecentDialog = false }) {
+                        Text("Đóng", color = Color(0xFF4CAF50))
+                    }
+                },
+                containerColor = Color(0xFF1E1E1E)
+            )
+        }
+
+        // ===== PAGE JUMP DIALOG =====
         if (showPageJumpDialog) {
             AlertDialog(
                 onDismissRequest = { showPageJumpDialog = false },
@@ -893,16 +942,14 @@ fun PdfTranslatorScreen(
                     )
                 },
                 confirmButton = {
-                    TextButton(
-                        onClick = {
-                            val target = pageInput.toIntOrNull()?.coerceIn(1, totalPages) ?: return@TextButton
-                            currentPage = target - 1
-                            translatedText = null
-                            translatedLines = emptyList()
-                            statusNote = null
-                            showPageJumpDialog = false
-                        }
-                    ) {
+                    TextButton(onClick = {
+                        val target = pageInput.toIntOrNull()?.coerceIn(1, totalPages) ?: return@TextButton
+                        currentPage = target - 1
+                        translatedText = null
+                        translatedLines = emptyList()
+                        statusNote = null
+                        showPageJumpDialog = false
+                    }) {
                         Text("Đi tới", color = Color(0xFF4CAF50))
                     }
                 },
@@ -915,7 +962,7 @@ fun PdfTranslatorScreen(
             )
         }
 
-        // ===== TRANSLATION OVERLAY / PANEL =====
+        // ===== OVERLAY / PANEL =====
         if (showTranslationPanel && (translatedLines.isNotEmpty() || translatedText != null || isTranslating)) {
             if (overlayMode) {
                 BoxWithConstraints(
@@ -964,37 +1011,36 @@ fun PdfTranslatorScreen(
                                 val widthDp = with(density) { widthPx.toDp() }
                                 val heightDp = with(density) { heightPx.toDp() }
 
-                                // Hộp sát hơn, chữ lớn hơn, nền tối hơn
+                                // === KHUNG SÁT CHỮ HƠN NHIỀU ===
                                 val autoFontSize = with(density) {
-                                    (heightPx * 0.78f).coerceIn(14f, 20f).toSp()
+                                    (heightPx * 0.85f).coerceIn(13f, 18f).toSp()
                                 }
 
                                 Box(
                                     modifier = Modifier
-                                        .offset(x = leftDp - 2.dp, y = topDp - 1.dp)
-                                        .width(widthDp + 4.dp)
-                                        .height((heightDp + 4.dp).coerceAtLeast(20.dp))
+                                        .offset(x = leftDp, y = topDp)
+                                        .width(widthDp)
+                                        .height(heightDp.coerceAtLeast(16.dp))
                                         .background(
-                                            color = Color(0xF20D0D0D), // nền tối hơn, sạch hơn
-                                            shape = RoundedCornerShape(3.dp)
+                                            color = Color(0xF20A0A0A),
+                                            shape = RoundedCornerShape(2.dp)
                                         )
-                                        .padding(horizontal = 4.dp, vertical = 2.dp),
+                                        .padding(horizontal = 2.dp),
                                     contentAlignment = Alignment.CenterStart
                                 ) {
                                     Text(
                                         text = item.translatedText,
                                         color = Color.White,
                                         fontSize = autoFontSize,
-                                        maxLines = 2,
-                                        softWrap = true,
+                                        maxLines = 1,               // không xuống dòng
+                                        softWrap = false,
                                         overflow = TextOverflow.Ellipsis,
-                                        lineHeight = autoFontSize * 1.15f
+                                        lineHeight = autoFontSize
                                     )
                                 }
                             }
                         }
 
-                        // Nút X
                         IconButton(
                             onClick = {
                                 translatedLines = emptyList()
@@ -1007,34 +1053,7 @@ fun PdfTranslatorScreen(
                                 .size(40.dp)
                                 .background(Color(0xDD1A1A1A), CircleShape)
                         ) {
-                            Icon(
-                                imageVector = Icons.Default.Close,
-                                contentDescription = "Đóng",
-                                tint = Color.White,
-                                modifier = Modifier.size(22.dp)
-                            )
-                        }
-                    } else if (translatedText != null) {
-                        Surface(
-                            modifier = Modifier
-                                .align(Alignment.Center)
-                                .padding(24.dp),
-                            shape = RoundedCornerShape(12.dp),
-                            color = Color(0xEB181818)
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(translatedText!!, color = Color.White, fontSize = 14.sp)
-                                Spacer(modifier = Modifier.width(8.dp))
-                                IconButton(onClick = {
-                                    translatedText = null
-                                    showTranslationPanel = false
-                                }) {
-                                    Icon(Icons.Default.Close, contentDescription = "Đóng", tint = Color.White)
-                                }
-                            }
+                            Icon(Icons.Default.Close, contentDescription = "Đóng", tint = Color.White, modifier = Modifier.size(22.dp))
                         }
                     }
                 }
@@ -1059,12 +1078,7 @@ fun PdfTranslatorScreen(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Column {
-                                Text(
-                                    text = "Bản dịch trang ${currentPage + 1}",
-                                    color = Color(0xFF81C784),
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 15.sp
-                                )
+                                Text("Bản dịch trang ${currentPage + 1}", color = Color(0xFF81C784), fontWeight = FontWeight.Bold, fontSize = 15.sp)
                                 if (statusNote != null) {
                                     Text(statusNote!!, color = Color(0xFFB0BEC5), fontSize = 11.sp)
                                 }
@@ -1074,33 +1088,17 @@ fun PdfTranslatorScreen(
                                 translatedLines = emptyList()
                                 showTranslationPanel = false
                             }) {
-                                Icon(
-                                    Icons.Default.Close,
-                                    contentDescription = "Đóng",
-                                    tint = Color(0xFFEF5350)
-                                )
+                                Icon(Icons.Default.Close, contentDescription = null, tint = Color(0xFFEF5350))
                             }
                         }
-                        HorizontalDivider(
-                            color = Color(0xFF333333),
-                            modifier = Modifier.padding(vertical = 6.dp)
-                        )
+                        HorizontalDivider(color = Color(0xFF333333), modifier = Modifier.padding(vertical = 6.dp))
 
                         if (isTranslating) {
-                            Box(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .fillMaxWidth(),
-                                contentAlignment = Alignment.Center
-                            ) {
+                            Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                                 CircularProgressIndicator(color = Color(0xFF81C784))
                             }
                         } else {
-                            Column(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .verticalScroll(rememberScrollState())
-                            ) {
+                            Column(modifier = Modifier.weight(1f).verticalScroll(rememberScrollState())) {
                                 Text(
                                     text = displayText,
                                     color = Color(0xFFF5F5F5),
@@ -1114,7 +1112,7 @@ fun PdfTranslatorScreen(
             }
         }
 
-        // ===== BOTTOM CONTROL BAR =====
+        // ===== BOTTOM BAR =====
         if (pdfUri != null) {
             Row(
                 modifier = Modifier
@@ -1127,16 +1125,8 @@ fun PdfTranslatorScreen(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                // Nút Prev - hỗ trợ giữ để lướt
-                OutlinedButton(
-                    onClick = {
-                        if (currentPage > 0) {
-                            currentPage--
-                            translatedText = null
-                            translatedLines = emptyList()
-                            statusNote = null
-                        }
-                    },
+                // Prev button + long press
+                Box(
                     modifier = Modifier
                         .fillMaxHeight()
                         .pointerInput(Unit) {
@@ -1147,10 +1137,22 @@ fun PdfTranslatorScreen(
                                     isHoldingPrev = false
                                 }
                             )
-                        },
-                    contentPadding = PaddingValues(horizontal = 10.dp)
+                        }
                 ) {
-                    Icon(Icons.Default.NavigateBefore, contentDescription = "Trang trước", tint = Color.White)
+                    OutlinedButton(
+                        onClick = {
+                            if (currentPage > 0) {
+                                currentPage--
+                                translatedText = null
+                                translatedLines = emptyList()
+                                statusNote = null
+                            }
+                        },
+                        modifier = Modifier.fillMaxHeight(),
+                        contentPadding = PaddingValues(horizontal = 10.dp)
+                    ) {
+                        Icon(Icons.Default.NavigateBefore, contentDescription = null, tint = Color.White)
+                    }
                 }
 
                 Button(
@@ -1186,16 +1188,8 @@ fun PdfTranslatorScreen(
                     Text("Trang sau + Dịch", fontSize = 12.sp, fontWeight = FontWeight.Bold)
                 }
 
-                // Nút Next - hỗ trợ giữ để lướt
-                OutlinedButton(
-                    onClick = {
-                        if (currentPage < totalPages - 1) {
-                            currentPage++
-                            translatedText = null
-                            translatedLines = emptyList()
-                            statusNote = null
-                        }
-                    },
+                // Next button + long press
+                Box(
                     modifier = Modifier
                         .fillMaxHeight()
                         .pointerInput(Unit) {
@@ -1206,10 +1200,22 @@ fun PdfTranslatorScreen(
                                     isHoldingNext = false
                                 }
                             )
-                        },
-                    contentPadding = PaddingValues(horizontal = 10.dp)
+                        }
                 ) {
-                    Icon(Icons.Default.NavigateNext, contentDescription = "Trang sau", tint = Color.White)
+                    OutlinedButton(
+                        onClick = {
+                            if (currentPage < totalPages - 1) {
+                                currentPage++
+                                translatedText = null
+                                translatedLines = emptyList()
+                                statusNote = null
+                            }
+                        },
+                        modifier = Modifier.fillMaxHeight(),
+                        contentPadding = PaddingValues(horizontal = 10.dp)
+                    ) {
+                        Icon(Icons.Default.NavigateNext, contentDescription = null, tint = Color.White)
+                    }
                 }
             }
         }
