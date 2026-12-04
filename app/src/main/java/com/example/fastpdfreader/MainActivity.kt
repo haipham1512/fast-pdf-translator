@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
@@ -37,6 +38,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
@@ -356,44 +358,35 @@ private suspend fun extractLinesFromPdfPage(
 ): List<Pair<Rect, String>> = withContext(Dispatchers.IO) {
     try {
         context.contentResolver.openInputStream(uri)?.use { inputStream ->
-            PDDocument.load(inputStream).use { document ->
-                val page = document.getPage(pageIndex)
-                val pdfW = page.mediaBox.width.coerceAtLeast(1f)
-                val pdfH = page.mediaBox.height.coerceAtLeast(1f)
-                val scaleX = bitmapWidth / pdfW
-                val scaleY = bitmapHeight / pdfH
+            val document = PDDocument.load(inputStream)
+            document.use { doc ->
+                val page = doc.getPage(pageIndex)
+                val pageWidth = page.mediaBox.width
+                val pageHeight = page.mediaBox.height
+                val scaleX = bitmapWidth / pageWidth
+                val scaleY = bitmapHeight / pageHeight
 
                 val lines = mutableListOf<Pair<Rect, String>>()
 
                 val stripper = object : PDFTextStripper() {
-                    init {
-                        startPage = pageIndex + 1
-                        endPage = pageIndex + 1
-                    }
-
-                    override fun writeString(
-                        text: String?,
-                        textPositions: MutableList<TextPosition>?
-                    ) {
-                        val cleanText = text?.trim().orEmpty()
-                        if (cleanText.isEmpty() || textPositions.isNullOrEmpty()) {
-                            super.writeString(text, textPositions)
-                            return
-                        }
+                    override fun writeString(text: String, textPositions: MutableList<TextPosition>) {
+                        if (textPositions.isEmpty()) return
+                        val cleanText = text.trim()
+                        if (cleanText.isEmpty()) return
 
                         var minX = Float.MAX_VALUE
-                        var maxX = -Float.MAX_VALUE
+                        var maxX = Float.MIN_VALUE
                         var minTopPdfY = Float.MAX_VALUE
-                        var maxBottomPdfY = -Float.MAX_VALUE
+                        var maxBottomPdfY = Float.MIN_VALUE
 
-                        for (tp in textPositions) {
-                            val xStart = tp.xDirAdj
-                            val xEnd = tp.xDirAdj + tp.widthDirAdj
-                            val topY = tp.yDirAdj - tp.heightDir
-                            val bottomY = tp.yDirAdj
+                        for (pos in textPositions) {
+                            val x = pos.xDirAdj
+                            val width = pos.widthDirAdj
+                            val topY = pageHeight - pos.yDirAdj
+                            val bottomY = topY + pos.heightDir
 
-                            if (xStart < minX) minX = xStart
-                            if (xEnd > maxX) maxX = xEnd
+                            if (x < minX) minX = x
+                            if (x + width > maxX) maxX = x + width
                             if (topY < minTopPdfY) minTopPdfY = topY
                             if (bottomY > maxBottomPdfY) maxBottomPdfY = bottomY
                         }
@@ -411,7 +404,9 @@ private suspend fun extractLinesFromPdfPage(
                     }
                 }
 
-                stripper.getText(document)
+                stripper.startPage = pageIndex + 1
+                stripper.endPage = pageIndex + 1
+                stripper.getText(doc)
                 lines
             }
         } ?: emptyList()
@@ -519,6 +514,11 @@ fun PdfTranslatorScreen(
     var isTranslating by remember { mutableStateOf(false) }
     var showTranslationPanel by remember { mutableStateOf(true) }
 
+    // ===== State mới cho nhảy trang + slider =====
+    var showPageJumpDialog by remember { mutableStateOf(false) }
+    var pageInput by remember { mutableStateOf("") }
+    var isScrubbing by remember { mutableStateOf(false) }
+
     LaunchedEffect(sourceLang, targetLang) {
         isModelReady = false
         modelStatus = "Đang tải model offline..."
@@ -617,7 +617,6 @@ fun PdfTranslatorScreen(
                 }
 
                 if (overlayMode) {
-                    // ===== CHẾ ĐỘ OVERLAY TỪNG DÒNG =====
                     var rawLines = if (bmp != null) {
                         extractLinesFromPdfPage(context, uri, pageIndex, bmp.width, bmp.height)
                     } else {
@@ -652,7 +651,6 @@ fun PdfTranslatorScreen(
                         isTranslating = false
                     }
                 } else {
-                    // ===== CHẾ ĐỘ THƯỜNG: DỊCH ĐOẠN HIỆN BẢNG Ở DƯỚI =====
                     var textToTranslate = extractTextFromPdfPage(context, uri, pageIndex)
                     var sourceMode = "Text PDF"
 
@@ -788,7 +786,13 @@ fun PdfTranslatorScreen(
                     text = "Trang ${currentPage + 1} / $totalPages",
                     color = Color.White,
                     fontWeight = FontWeight.Bold,
-                    fontSize = 14.sp
+                    fontSize = 14.sp,
+                    modifier = Modifier
+                        .clickable {
+                            pageInput = (currentPage + 1).toString()
+                            showPageJumpDialog = true
+                        }
+                        .padding(horizontal = 6.dp, vertical = 4.dp)
                 )
             } else {
                 Text("Fast PDF Translator", color = Color.White, fontWeight = FontWeight.Bold)
@@ -812,10 +816,92 @@ fun PdfTranslatorScreen(
             }
         }
 
+        // ===== SLIDER KÉO NHANH =====
+        if (pdfUri != null && totalPages > 1) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .align(Alignment.TopCenter)
+                    .statusBarsPadding()
+                    .padding(top = 48.dp)
+            ) {
+                Slider(
+                    value = currentPage.toFloat(),
+                    onValueChange = {
+                        isScrubbing = true
+                        currentPage = it.toInt()
+                        translatedText = null
+                        translatedLines = emptyList()
+                        statusNote = null
+                    },
+                    onValueChangeFinished = {
+                        isScrubbing = false
+                    },
+                    valueRange = 0f..(totalPages - 1).coerceAtLeast(0).toFloat(),
+                    steps = (totalPages - 2).coerceAtLeast(0),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp),
+                    colors = SliderDefaults.colors(
+                        thumbColor = Color(0xFF4CAF50),
+                        activeTrackColor = Color(0xFF4CAF50),
+                        inactiveTrackColor = Color(0xFF444444)
+                    )
+                )
+            }
+        }
+
+        // ===== DIALOG NHẢY TRANG =====
+        if (showPageJumpDialog) {
+            AlertDialog(
+                onDismissRequest = { showPageJumpDialog = false },
+                title = { Text("Nhảy tới trang", color = Color.White) },
+                text = {
+                    OutlinedTextField(
+                        value = pageInput,
+                        onValueChange = { pageInput = it.filter { c -> c.isDigit() } },
+                        label = { Text("Số trang (1 – $totalPages)") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedTextColor = Color.White,
+                            unfocusedTextColor = Color.White,
+                            focusedBorderColor = Color(0xFF4CAF50),
+                            unfocusedBorderColor = Color(0xFF555555),
+                            focusedLabelColor = Color(0xFF81C784),
+                            unfocusedLabelColor = Color(0xFFAAAAAA),
+                            cursorColor = Color(0xFF4CAF50),
+                            focusedContainerColor = Color(0xFF1A1A1A),
+                            unfocusedContainerColor = Color(0xFF1A1A1A)
+                        )
+                    )
+                },
+                confirmButton = {
+                    TextButton(
+                        onClick = {
+                            val target = pageInput.toIntOrNull()?.coerceIn(1, totalPages) ?: return@TextButton
+                            currentPage = target - 1
+                            translatedText = null
+                            translatedLines = emptyList()
+                            statusNote = null
+                            showPageJumpDialog = false
+                        }
+                    ) {
+                        Text("Đi tới", color = Color(0xFF4CAF50))
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { showPageJumpDialog = false }) {
+                        Text("Hủy", color = Color(0xFFAAAAAA))
+                    }
+                },
+                containerColor = Color(0xFF1E1E1E)
+            )
+        }
+
         // ===== TRANSLATION OVERLAY / PANEL =====
         if (showTranslationPanel && (translatedLines.isNotEmpty() || translatedText != null || isTranslating)) {
             if (overlayMode) {
-                // ========== TRƯỜNG HỢP 1: CHẾ ĐỘ OVERLAY TỪNG DÒNG ==========
                 BoxWithConstraints(
                     modifier = Modifier
                         .fillMaxSize()
@@ -888,7 +974,6 @@ fun PdfTranslatorScreen(
                             }
                         }
 
-                        // Nút đóng (X) nổi ở góc trên bên phải
                         IconButton(
                             onClick = {
                                 translatedLines = emptyList()
@@ -909,7 +994,6 @@ fun PdfTranslatorScreen(
                             )
                         }
                     } else if (translatedText != null) {
-                        // Thông báo khi trang không có chữ
                         Surface(
                             modifier = Modifier
                                 .align(Alignment.Center)
@@ -934,7 +1018,6 @@ fun PdfTranslatorScreen(
                     }
                 }
             } else {
-                // ========== TRƯỜNG HỢP 2: CHẾ ĐỘ THƯỜNG (PANEL NHỎ Ở DƯỚI) ==========
                 val displayText = translatedText ?: translatedLines.joinToString("\n") { it.translatedText }
 
                 Surface(
@@ -984,13 +1067,19 @@ fun PdfTranslatorScreen(
 
                         if (isTranslating) {
                             Box(
-                                modifier = Modifier.fillMaxSize(),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxWidth(),
                                 contentAlignment = Alignment.Center
                             ) {
                                 CircularProgressIndicator(color = Color(0xFF81C784))
                             }
                         } else {
-                            Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                            Column(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .verticalScroll(rememberScrollState())
+                            ) {
                                 Text(
                                     text = displayText,
                                     color = Color(0xFFF5F5F5),
