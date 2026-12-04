@@ -79,7 +79,8 @@ import kotlin.math.min
 
 data class TranslatedLineItem(
     val boundingBox: Rect,
-    val translatedText: String
+    val translatedText: String,
+    val lineBoxes: List<Rect> = emptyList()
 )
 
 data class RecentFile(
@@ -126,6 +127,8 @@ fun AppRoot() {
     var fontSize by remember { mutableFloatStateOf(prefs.getFloat("font_size", 15f)) }
     var scrollSpeed by remember { mutableFloatStateOf(prefs.getFloat("scroll_speed", 2.5f)) }
     var preferOnline by remember { mutableStateOf(prefs.getBoolean("prefer_online", true)) }
+    var overlayAlpha by remember { mutableFloatStateOf(prefs.getFloat("overlay_alpha", 0.85f)) }
+    var overlayFontScale by remember { mutableFloatStateOf(prefs.getFloat("overlay_font_scale", 1.0f)) }
 
     when (currentScreen) {
         Screen.Reader -> PdfTranslatorScreen(
@@ -136,6 +139,8 @@ fun AppRoot() {
             fontSize = fontSize,
             scrollSpeed = scrollSpeed,
             preferOnline = preferOnline,
+            overlayAlpha = overlayAlpha,
+            overlayFontScale = overlayFontScale,
             onOpenSettings = { currentScreen = Screen.Settings }
         )
         Screen.Settings -> SettingsScreen(
@@ -146,6 +151,16 @@ fun AppRoot() {
             fontSize = fontSize,
             scrollSpeed = scrollSpeed,
             preferOnline = preferOnline,
+            overlayAlpha = overlayAlpha,
+            overlayFontScale = overlayFontScale,
+            onOverlayAlphaChange = {
+                overlayAlpha = it
+                prefs.edit().putFloat("overlay_alpha", it).apply()
+            },
+            onOverlayFontScaleChange = {
+                overlayFontScale = it
+                prefs.edit().putFloat("overlay_font_scale", it).apply()
+            },
             onSourceLangChange = {
                 sourceLang = it
                 prefs.edit().putString("source_lang", it).apply()
@@ -241,6 +256,10 @@ fun SettingsScreen(
     fontSize: Float,
     scrollSpeed: Float,
     preferOnline: Boolean,
+    overlayAlpha: Float,
+    overlayFontScale: Float,
+    onOverlayAlphaChange: (Float) -> Unit,
+    onOverlayFontScaleChange: (Float) -> Unit,
     onSourceLangChange: (String) -> Unit,
     onTargetLangChange: (String) -> Unit,
     onEnableOcrChange: (Boolean) -> Unit,
@@ -342,6 +361,24 @@ fun SettingsScreen(
         }
 
         Spacer(modifier = Modifier.height(20.dp))
+        Text("Độ đậm nền overlay: ${(overlayAlpha * 100).toInt()}%", color = Color.White)
+        Slider(
+            value = overlayAlpha,
+            onValueChange = onOverlayAlphaChange,
+            valueRange = 0.4f..1f,
+            colors = SliderDefaults.colors(thumbColor = Color(0xFF4CAF50), activeTrackColor = Color(0xFF4CAF50))
+        )
+
+        Spacer(modifier = Modifier.height(8.dp))
+        Text("Cỡ chữ overlay: ${(overlayFontScale * 100).toInt()}%", color = Color.White)
+        Slider(
+            value = overlayFontScale,
+            onValueChange = onOverlayFontScaleChange,
+            valueRange = 0.7f..1.3f,
+            colors = SliderDefaults.colors(thumbColor = Color(0xFF4CAF50), activeTrackColor = Color(0xFF4CAF50))
+        )
+
+        Spacer(modifier = Modifier.height(20.dp))
         Text("Cỡ chữ bảng dưới: ${fontSize.toInt()}sp", color = Color.White)
         Slider(
             value = fontSize,
@@ -366,7 +403,7 @@ fun SettingsScreen(
 
 // ==================== NETWORK & ONLINE TRANSLATE ====================
 
-private fun isNetworkAvailable(context: Context): Boolean {
+internal fun isNetworkAvailable(context: Context): Boolean {
     val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
     val network = cm.activeNetwork ?: return false
     val caps = cm.getNetworkCapabilities(network) ?: return false
@@ -374,7 +411,7 @@ private fun isNetworkAvailable(context: Context): Boolean {
             caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
 }
 
-private suspend fun translateOnline(
+internal suspend fun translateOnline(
     text: String,
     sourceLang: String,
     targetLang: String
@@ -405,7 +442,7 @@ private suspend fun translateOnline(
     }
 }
 
-private fun translateOnlineSingle(
+internal fun translateOnlineSingle(
     text: String,
     sourceLang: String,
     targetLang: String
@@ -474,73 +511,6 @@ private suspend fun recognizeTextFromBitmap(bitmap: Bitmap): String =
         }
     }
 
-private suspend fun recognizeLinesFromBitmap(bitmap: Bitmap): List<Pair<Rect, String>> =
-    withContext(Dispatchers.IO) {
-        suspendCancellableCoroutine { cont ->
-            val image = InputImage.fromBitmap(bitmap, 0)
-            val recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
-            recognizer.process(image)
-                .addOnSuccessListener { result ->
-                    val lines = mutableListOf<Pair<Rect, String>>()
-                    for (block in result.textBlocks) {
-                        for (line in block.lines) {
-                            val box = line.boundingBox
-                            if (box != null && line.text.isNotBlank()) {
-                                lines.add(box to line.text)
-                            }
-                        }
-                    }
-                    // Sắp xếp từ trên xuống
-                    lines.sortBy { it.first.top }
-                    cont.resume(lines)
-                }
-                .addOnFailureListener {
-                    cont.resume(emptyList())
-                }
-        }
-    }
-
-/**
- * Gộp RẤT NHẸ – chỉ gộp những dòng sát nhau thật sự (gần như từng dòng)
- * để giống style của Screen Translate
- */
-private fun groupLinesLightly(
-    rawLines: List<Pair<Rect, String>>
-): List<Pair<Rect, String>> {
-    if (rawLines.isEmpty()) return emptyList()
-
-    val sorted = rawLines.sortedWith(compareBy({ it.first.top }, { it.first.left }))
-    val result = mutableListOf<Pair<Rect, String>>()
-
-    var currentBox = sorted[0].first
-    var currentText = sorted[0].second
-    var lastHeight = currentBox.height().toFloat()
-
-    for (i in 1 until sorted.size) {
-        val (box, text) = sorted[i]
-        val gap = box.top - currentBox.bottom
-
-        // Chỉ gộp nếu khoảng cách rất nhỏ (gần như cùng dòng hoặc dòng sát)
-        if (gap >= 0 && gap < lastHeight * 0.55f) {
-            currentBox = Rect(
-                min(currentBox.left, box.left),
-                min(currentBox.top, box.top),
-                max(currentBox.right, box.right),
-                max(currentBox.bottom, box.bottom)
-            )
-            currentText += " " + text
-            lastHeight = (lastHeight + box.height()) / 2f
-        } else {
-            result.add(currentBox to currentText.trim())
-            currentBox = box
-            currentText = text
-            lastHeight = box.height().toFloat()
-        }
-    }
-    result.add(currentBox to currentText.trim())
-    return result
-}
-
 private suspend fun translateWithFallback(
     text: String,
     translator: Translator?,
@@ -568,27 +538,6 @@ private suspend fun translateWithFallback(
     }
 }
 
-private suspend fun translateLinePairs(
-    rawLines: List<Pair<Rect, String>>,
-    translator: Translator?,
-    sourceLang: String,
-    targetLang: String,
-    preferOnline: Boolean,
-    context: Context
-): List<TranslatedLineItem> {
-    // Dùng gộp nhẹ
-    val groups = groupLinesLightly(rawLines)
-    val result = mutableListOf<TranslatedLineItem>()
-
-    for ((rect, text) in groups) {
-        val clean = text.trim()
-        if (clean.isEmpty()) continue
-        val translated = translateWithFallback(clean, translator, sourceLang, targetLang, preferOnline, context)
-        result.add(TranslatedLineItem(boundingBox = rect, translatedText = translated))
-    }
-    return result
-}
-
 // ==================== MAIN SCREEN ====================
 
 @Composable
@@ -600,6 +549,8 @@ fun PdfTranslatorScreen(
     fontSize: Float,
     scrollSpeed: Float,
     preferOnline: Boolean,
+    overlayAlpha: Float,
+    overlayFontScale: Float,
     onOpenSettings: () -> Unit
 ) {
     val context = LocalContext.current
@@ -782,10 +733,10 @@ fun PdfTranslatorScreen(
                         return@launch
                     }
 
-                    withContext(Dispatchers.Main) { statusNote = "Đang OCR + dịch..." }
-                    val rawLines = recognizeLinesFromBitmap(bmp)
+                    withContext(Dispatchers.Main) { statusNote = "Đang OCR..." }
+                    val blocks = OverlayPipeline.recognizeBlocks(bmp)
 
-                    if (rawLines.isEmpty()) {
+                    if (blocks.isEmpty()) {
                         withContext(Dispatchers.Main) {
                             statusNote = null
                             translatedLines = emptyList()
@@ -795,11 +746,14 @@ fun PdfTranslatorScreen(
                         return@launch
                     }
 
-                    val items = translateLinePairs(
-                        rawLines, translator, sourceLang, targetLang, preferOnline, context
+                    withContext(Dispatchers.Main) { statusNote = "Đang dịch..." }
+                    val (items, engine) = OverlayPipeline.translateBlocks(
+                        blocks,
+                        if (isModelReady) translator else null,
+                        sourceLang, targetLang, preferOnline, context
                     )
                     withContext(Dispatchers.Main) {
-                        statusNote = if (preferOnline && isNetworkAvailable(context)) "Online" else "Offline"
+                        statusNote = engine
                         translatedLines = items
                         translatedText = items.joinToString("\n") { it.translatedText }
                         isTranslating = false
@@ -1024,7 +978,14 @@ fun PdfTranslatorScreen(
                         CircularProgressIndicator(color = Color(0xFF81C784))
                     }
                 } else if (translatedLines.isNotEmpty()) {
-                    Box(
+                    TranslationOverlayCanvas(
+                        items = translatedLines,
+                        containerWidth = containerWidth,
+                        containerHeight = containerHeight,
+                        imageWidth = imgW,
+                        imageHeight = imgH,
+                        bgAlpha = overlayAlpha,
+                        fontScale = overlayFontScale,
                         modifier = Modifier
                             .fillMaxSize()
                             .graphicsLayer(
@@ -1033,48 +994,7 @@ fun PdfTranslatorScreen(
                                 translationX = offset.x,
                                 translationY = offset.y
                             )
-                    ) {
-                        translatedLines.forEach { item ->
-                            val rect = item.boundingBox
-
-                            val leftPx = rect.left * fitScale + offsetX
-                            val topPx = rect.top * fitScale + offsetY
-                            val widthPx = rect.width() * fitScale
-                            val heightPx = rect.height() * fitScale
-
-                            val leftDp = with(density) { leftPx.toDp() }
-                            val topDp = with(density) { topPx.toDp() }
-                            val widthDp = with(density) { widthPx.toDp() }
-                            val heightDp = with(density) { heightPx.toDp() }
-
-                            // Font size dễ đọc hơn (giống app kia)
-                            val autoFontSize = with(density) {
-                                (heightPx * 0.78f).coerceIn(13.5f, 18.5f).toSp()
-                            }
-
-                            Box(
-                                modifier = Modifier
-                                    .offset(x = leftDp - 1.dp, y = topDp - 1.dp)
-                                    .width(widthDp + 2.dp)
-                                    .heightIn(min = (heightDp + 2.dp).coerceAtLeast(20.dp))
-                                    .background(
-                                        // Màu gần giống Screen Translate
-                                        color = Color(0xD91C1C1C),
-                                        shape = RoundedCornerShape(2.dp)
-                                    )
-                                    .padding(horizontal = 4.dp, vertical = 2.dp)
-                            ) {
-                                Text(
-                                    text = item.translatedText,
-                                    color = Color(0xFFF8F8F8),
-                                    fontSize = autoFontSize,
-                                    lineHeight = (autoFontSize.value * 1.22f).sp,
-                                    maxLines = 6,
-                                    overflow = TextOverflow.Clip
-                                )
-                            }
-                        }
-                    }
+                    )
 
                     // Nút X
                     Box(
