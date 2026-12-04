@@ -451,9 +451,9 @@ private fun translateOnlineSingle(
 private suspend fun extractTextFromPdfPage(context: Context, uri: Uri, pageIndex: Int): String =
     withContext(Dispatchers.IO) {
         try {
-            val pfd = context.contentResolver.openFileDescriptor(uri, "r") ?: return@withContext ""
-            pfd.use {
-                val document = PDDocument.load(it.fileDescriptor)
+            val inputStream = context.contentResolver.openInputStream(uri) ?: return@withContext ""
+            inputStream.use { stream ->
+                val document = PDDocument.load(stream)
                 val stripper = PDFTextStripper().apply {
                     startPage = pageIndex + 1
                     endPage = pageIndex + 1
