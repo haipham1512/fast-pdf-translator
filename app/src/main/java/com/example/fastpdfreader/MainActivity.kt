@@ -514,10 +514,18 @@ fun PdfTranslatorScreen(
     var isTranslating by remember { mutableStateOf(false) }
     var showTranslationPanel by remember { mutableStateOf(true) }
 
-    // ===== State mới cho nhảy trang + slider =====
+    // Slider + nhảy trang
     var showPageJumpDialog by remember { mutableStateOf(false) }
     var pageInput by remember { mutableStateOf("") }
     var isScrubbing by remember { mutableStateOf(false) }
+    var sliderValue by remember { mutableFloatStateOf(0f) }
+
+    // Đồng bộ slider khi trang thay đổi từ nút bấm
+    LaunchedEffect(currentPage) {
+        if (!isScrubbing) {
+            sliderValue = currentPage.toFloat()
+        }
+    }
 
     LaunchedEffect(sourceLang, targetLang) {
         isModelReady = false
@@ -698,7 +706,9 @@ fun PdfTranslatorScreen(
     }
 
     LaunchedEffect(pdfUri, currentPage) {
-        pdfUri?.let { loadPage(it, currentPage) }
+        if (!isScrubbing) {
+            pdfUri?.let { loadPage(it, currentPage) }
+        }
     }
 
     val filePicker = rememberLauncherForActivityResult(
@@ -816,7 +826,7 @@ fun PdfTranslatorScreen(
             }
         }
 
-        // ===== SLIDER KÉO NHANH =====
+        // ===== SLIDER (chỉ load khi thả tay) =====
         if (pdfUri != null && totalPages > 1) {
             Column(
                 modifier = Modifier
@@ -826,16 +836,20 @@ fun PdfTranslatorScreen(
                     .padding(top = 48.dp)
             ) {
                 Slider(
-                    value = currentPage.toFloat(),
+                    value = sliderValue,
                     onValueChange = {
                         isScrubbing = true
-                        currentPage = it.toInt()
-                        translatedText = null
-                        translatedLines = emptyList()
-                        statusNote = null
+                        sliderValue = it
                     },
                     onValueChangeFinished = {
                         isScrubbing = false
+                        val target = sliderValue.toInt().coerceIn(0, totalPages - 1)
+                        if (target != currentPage) {
+                            currentPage = target
+                            translatedText = null
+                            translatedLines = emptyList()
+                            statusNote = null
+                        }
                     },
                     valueRange = 0f..(totalPages - 1).coerceAtLeast(0).toFloat(),
                     steps = (totalPages - 2).coerceAtLeast(0),
@@ -948,27 +962,31 @@ fun PdfTranslatorScreen(
                                 val widthDp = with(density) { widthPx.toDp() }
                                 val heightDp = with(density) { heightPx.toDp() }
 
-                                val autoFontSize = with(density) { (heightPx * 0.72f).coerceAtLeast(8f).toSp() }
+                                // Sửa: font size tối thiểu 12sp, tối đa 20sp để luôn nhìn thấy
+                                val autoFontSize = with(density) {
+                                    (heightPx * 0.78f).coerceIn(12f, 20f).toSp()
+                                }
 
                                 Box(
                                     modifier = Modifier
-                                        .offset(x = leftDp - 2.dp, y = topDp - 1.dp)
-                                        .width(widthDp + 4.dp)
-                                        .height(heightDp + 2.dp)
+                                        .offset(x = leftDp - 3.dp, y = topDp - 2.dp)
+                                        .width(widthDp + 6.dp)
+                                        .height((heightDp + 6.dp).coerceAtLeast(18.dp)) // cao hơn một chút
                                         .background(
-                                            color = Color(0xEB181818),
+                                            color = Color(0xF2181818),
                                             shape = RoundedCornerShape(4.dp)
                                         )
-                                        .padding(horizontal = 3.dp),
+                                        .padding(horizontal = 4.dp, vertical = 2.dp),
                                     contentAlignment = Alignment.CenterStart
                                 ) {
                                     Text(
                                         text = item.translatedText,
                                         color = Color.White,
                                         fontSize = autoFontSize,
-                                        maxLines = 1,
-                                        softWrap = false,
-                                        overflow = TextOverflow.Ellipsis
+                                        maxLines = 2,          // cho phép 2 dòng nếu cần
+                                        softWrap = true,
+                                        overflow = TextOverflow.Ellipsis,
+                                        lineHeight = autoFontSize * 1.15f
                                     )
                                 }
                             }
