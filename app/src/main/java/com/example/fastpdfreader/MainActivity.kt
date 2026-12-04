@@ -54,7 +54,6 @@ import com.google.mlkit.vision.text.latin.TextRecognizerOptions
 import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
 import com.tom_roush.pdfbox.pdmodel.PDDocument
 import com.tom_roush.pdfbox.text.PDFTextStripper
-import com.tom_roush.pdfbox.text.TextPosition
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -349,72 +348,6 @@ private suspend fun extractTextFromPdfPage(context: Context, uri: Uri, pageIndex
         }
     }
 
-private suspend fun extractLinesFromPdfPage(
-    context: Context,
-    uri: Uri,
-    pageIndex: Int,
-    bitmapWidth: Int,
-    bitmapHeight: Int
-): List<Pair<Rect, String>> = withContext(Dispatchers.IO) {
-    try {
-        context.contentResolver.openInputStream(uri)?.use { inputStream ->
-            val document = PDDocument.load(inputStream)
-            document.use { doc ->
-                val page = doc.getPage(pageIndex)
-                val pageWidth = page.mediaBox.width
-                val pageHeight = page.mediaBox.height
-                val scaleX = bitmapWidth / pageWidth
-                val scaleY = bitmapHeight / pageHeight
-
-                val lines = mutableListOf<Pair<Rect, String>>()
-
-                val stripper = object : PDFTextStripper() {
-                    override fun writeString(text: String, textPositions: MutableList<TextPosition>) {
-                        if (textPositions.isEmpty()) return
-                        val cleanText = text.trim()
-                        if (cleanText.isEmpty()) return
-
-                        var minX = Float.MAX_VALUE
-                        var maxX = Float.MIN_VALUE
-                        var minTopPdfY = Float.MAX_VALUE
-                        var maxBottomPdfY = Float.MIN_VALUE
-
-                        for (pos in textPositions) {
-                            val x = pos.xDirAdj
-                            val width = pos.widthDirAdj
-                            val topY = pageHeight - pos.yDirAdj
-                            val bottomY = topY + pos.heightDir
-
-                            if (x < minX) minX = x
-                            if (x + width > maxX) maxX = x + width
-                            if (topY < minTopPdfY) minTopPdfY = topY
-                            if (bottomY > maxBottomPdfY) maxBottomPdfY = bottomY
-                        }
-
-                        val rect = Rect(
-                            (minX * scaleX).toInt().coerceAtLeast(0),
-                            (minTopPdfY * scaleY).toInt().coerceAtLeast(0),
-                            (maxX * scaleX).toInt().coerceAtMost(bitmapWidth),
-                            (maxBottomPdfY * scaleY).toInt().coerceAtMost(bitmapHeight)
-                        )
-                        if (rect.width() > 2 && rect.height() > 2) {
-                            lines.add(rect to cleanText)
-                        }
-                        super.writeString(text, textPositions)
-                    }
-                }
-
-                stripper.startPage = pageIndex + 1
-                stripper.endPage = pageIndex + 1
-                stripper.getText(doc)
-                lines
-            }
-        } ?: emptyList()
-    } catch (_: Exception) {
-        emptyList()
-    }
-}
-
 private suspend fun recognizeTextFromBitmap(bitmap: Bitmap): String =
     suspendCancellableCoroutine { cont ->
         val recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
@@ -514,13 +447,11 @@ fun PdfTranslatorScreen(
     var isTranslating by remember { mutableStateOf(false) }
     var showTranslationPanel by remember { mutableStateOf(true) }
 
-    // Slider + nhảy trang
     var showPageJumpDialog by remember { mutableStateOf(false) }
     var pageInput by remember { mutableStateOf("") }
     var isScrubbing by remember { mutableStateOf(false) }
     var sliderValue by remember { mutableFloatStateOf(0f) }
 
-    // Đồng bộ slider khi trang thay đổi từ nút bấm
     LaunchedEffect(currentPage) {
         if (!isScrubbing) {
             sliderValue = currentPage.toFloat()
@@ -625,18 +556,20 @@ fun PdfTranslatorScreen(
                 }
 
                 if (overlayMode) {
-                    var rawLines = if (bmp != null) {
-                        extractLinesFromPdfPage(context, uri, pageIndex, bmp.width, bmp.height)
-                    } else {
-                        emptyList()
+                    // ===== LUÔN DÙNG OCR ĐỂ LẤY VỊ TRÍ CHÍNH XÁC =====
+                    if (bmp == null) {
+                        withContext(Dispatchers.Main) {
+                            statusNote = null
+                            translatedLines = emptyList()
+                            translatedText = "Không thể đọc trang này."
+                            isTranslating = false
+                        }
+                        return@launch
                     }
-                    var sourceMode = "Text PDF"
 
-                    if (rawLines.isEmpty() && enableOcr && bmp != null) {
-                        withContext(Dispatchers.Main) { statusNote = "Trang scan - Đang OCR..." }
-                        rawLines = recognizeLinesFromBitmap(bmp)
-                        sourceMode = "OCR"
-                    }
+                    withContext(Dispatchers.Main) { statusNote = "Đang OCR + dịch..." }
+
+                    val rawLines = recognizeLinesFromBitmap(bmp)
 
                     if (rawLines.isEmpty()) {
                         withContext(Dispatchers.Main) {
@@ -648,17 +581,17 @@ fun PdfTranslatorScreen(
                         return@launch
                     }
 
-                    withContext(Dispatchers.Main) { statusNote = "Đang dịch ($sourceMode)..." }
                     val items = translateLinePairs(translator!!, rawLines)
                     val joined = items.joinToString("\n") { it.translatedText }
 
                     withContext(Dispatchers.Main) {
-                        statusNote = "Nguồn: $sourceMode"
+                        statusNote = "Nguồn: OCR"
                         translatedLines = items
                         translatedText = joined
                         isTranslating = false
                     }
                 } else {
+                    // Chế độ bảng dưới (không overlay)
                     var textToTranslate = extractTextFromPdfPage(context, uri, pageIndex)
                     var sourceMode = "Text PDF"
 
@@ -826,7 +759,7 @@ fun PdfTranslatorScreen(
             }
         }
 
-        // ===== SLIDER (chỉ load khi thả tay) =====
+        // ===== SLIDER =====
         if (pdfUri != null && totalPages > 1) {
             Column(
                 modifier = Modifier
@@ -962,36 +895,37 @@ fun PdfTranslatorScreen(
                                 val widthDp = with(density) { widthPx.toDp() }
                                 val heightDp = with(density) { heightPx.toDp() }
 
-                                // Sửa: font size tối thiểu 12sp, tối đa 20sp để luôn nhìn thấy
+                                // Cỡ chữ lớn hơn, dễ đọc
                                 val autoFontSize = with(density) {
-                                    (heightPx * 0.78f).coerceIn(12f, 20f).toSp()
+                                    (heightPx * 0.82f).coerceIn(15f, 22f).toSp()
                                 }
 
                                 Box(
                                     modifier = Modifier
-                                        .offset(x = leftDp - 3.dp, y = topDp - 2.dp)
-                                        .width(widthDp + 6.dp)
-                                        .height((heightDp + 6.dp).coerceAtLeast(18.dp)) // cao hơn một chút
+                                        .offset(x = leftDp - 4.dp, y = topDp - 3.dp)
+                                        .width(widthDp + 8.dp)
+                                        .height((heightDp + 8.dp).coerceAtLeast(22.dp))
                                         .background(
                                             color = Color(0xF2181818),
-                                            shape = RoundedCornerShape(4.dp)
+                                            shape = RoundedCornerShape(5.dp)
                                         )
-                                        .padding(horizontal = 4.dp, vertical = 2.dp),
+                                        .padding(horizontal = 5.dp, vertical = 3.dp),
                                     contentAlignment = Alignment.CenterStart
                                 ) {
                                     Text(
                                         text = item.translatedText,
                                         color = Color.White,
                                         fontSize = autoFontSize,
-                                        maxLines = 2,          // cho phép 2 dòng nếu cần
+                                        maxLines = 2,
                                         softWrap = true,
                                         overflow = TextOverflow.Ellipsis,
-                                        lineHeight = autoFontSize * 1.15f
+                                        lineHeight = autoFontSize * 1.2f
                                     )
                                 }
                             }
                         }
 
+                        // Nút X đưa xuống thấp hơn, tránh thanh slider
                         IconButton(
                             onClick = {
                                 translatedLines = emptyList()
@@ -1000,15 +934,15 @@ fun PdfTranslatorScreen(
                             },
                             modifier = Modifier
                                 .align(Alignment.TopEnd)
-                                .padding(top = 52.dp, end = 12.dp)
-                                .size(36.dp)
-                                .background(Color(0xCC1A1A1A), CircleShape)
+                                .padding(top = 100.dp, end = 14.dp)   // ← đã hạ xuống
+                                .size(40.dp)
+                                .background(Color(0xDD1A1A1A), CircleShape)
                         ) {
                             Icon(
                                 imageVector = Icons.Default.Close,
                                 contentDescription = "Đóng",
                                 tint = Color.White,
-                                modifier = Modifier.size(20.dp)
+                                modifier = Modifier.size(22.dp)
                             )
                         }
                     } else if (translatedText != null) {
