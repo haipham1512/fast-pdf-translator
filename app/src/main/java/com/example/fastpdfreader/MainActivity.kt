@@ -129,6 +129,8 @@ fun AppRoot() {
     var preferOnline by remember { mutableStateOf(prefs.getBoolean("prefer_online", true)) }
     var overlayAlpha by remember { mutableFloatStateOf(prefs.getFloat("overlay_alpha", 0.9f)) }
     var overlayFontScale by remember { mutableFloatStateOf(prefs.getFloat("overlay_font_scale", 1.0f)) }
+    var overlayByLine by remember { mutableStateOf(prefs.getBoolean("overlay_by_line", true)) }
+    var overlaySmartBg by remember { mutableStateOf(prefs.getBoolean("overlay_smart_bg", false)) }
 
     when (currentScreen) {
         Screen.Reader -> PdfTranslatorScreen(
@@ -141,6 +143,8 @@ fun AppRoot() {
             preferOnline = preferOnline,
             overlayAlpha = overlayAlpha,
             overlayFontScale = overlayFontScale,
+            overlayByLine = overlayByLine,
+            overlaySmartBg = overlaySmartBg,
             onOpenSettings = { currentScreen = Screen.Settings }
         )
         Screen.Settings -> SettingsScreen(
@@ -153,6 +157,16 @@ fun AppRoot() {
             preferOnline = preferOnline,
             overlayAlpha = overlayAlpha,
             overlayFontScale = overlayFontScale,
+            overlayByLine = overlayByLine,
+            overlaySmartBg = overlaySmartBg,
+            onOverlayByLineChange = {
+                overlayByLine = it
+                prefs.edit().putBoolean("overlay_by_line", it).apply()
+            },
+            onOverlaySmartBgChange = {
+                overlaySmartBg = it
+                prefs.edit().putBoolean("overlay_smart_bg", it).apply()
+            },
             onOverlayAlphaChange = {
                 overlayAlpha = it
                 prefs.edit().putFloat("overlay_alpha", it).apply()
@@ -258,6 +272,10 @@ fun SettingsScreen(
     preferOnline: Boolean,
     overlayAlpha: Float,
     overlayFontScale: Float,
+    overlayByLine: Boolean,
+    overlaySmartBg: Boolean,
+    onOverlayByLineChange: (Boolean) -> Unit,
+    onOverlaySmartBgChange: (Boolean) -> Unit,
     onOverlayAlphaChange: (Float) -> Unit,
     onOverlayFontScaleChange: (Float) -> Unit,
     onSourceLangChange: (String) -> Unit,
@@ -356,6 +374,42 @@ fun SettingsScreen(
             Switch(
                 checked = overlayMode,
                 onCheckedChange = onOverlayModeChange,
+                colors = SwitchDefaults.colors(checkedTrackColor = Color(0xFF4CAF50))
+            )
+        }
+
+        Spacer(modifier = Modifier.height(16.dp))
+
+        Row(
+            modifier = Modifier.fillMaxWidth().clickable { onOverlayByLineChange(!overlayByLine) },
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                Text("Hiển thị theo dòng", color = Color.White)
+                Text("Mỗi dòng gốc = 1 dòng dịch, cỡ chữ tự co cho vừa dòng", color = Color(0xFF888888), fontSize = 12.sp)
+            }
+            Switch(
+                checked = overlayByLine,
+                onCheckedChange = onOverlayByLineChange,
+                colors = SwitchDefaults.colors(checkedTrackColor = Color(0xFF4CAF50))
+            )
+        }
+
+        Spacer(modifier = Modifier.height(16.dp))
+
+        Row(
+            modifier = Modifier.fillMaxWidth().clickable { onOverlaySmartBgChange(!overlaySmartBg) },
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                Text("Nền thông minh", color = Color.White)
+                Text("Lấy màu nền theo trang, chữ tự đen/trắng cho dễ đọc", color = Color(0xFF888888), fontSize = 12.sp)
+            }
+            Switch(
+                checked = overlaySmartBg,
+                onCheckedChange = onOverlaySmartBgChange,
                 colors = SwitchDefaults.colors(checkedTrackColor = Color(0xFF4CAF50))
             )
         }
@@ -551,6 +605,8 @@ fun PdfTranslatorScreen(
     preferOnline: Boolean,
     overlayAlpha: Float,
     overlayFontScale: Float,
+    overlayByLine: Boolean,
+    overlaySmartBg: Boolean,
     onOpenSettings: () -> Unit
 ) {
     val context = LocalContext.current
@@ -986,6 +1042,9 @@ fun PdfTranslatorScreen(
                         imageHeight = imgH,
                         bgAlpha = overlayAlpha,
                         fontScale = overlayFontScale,
+                        byLine = overlayByLine,
+                        smartBg = overlaySmartBg,
+                        pageBitmap = pageBitmap,
                         modifier = Modifier
                             .fillMaxSize()
                             .graphicsLayer(
