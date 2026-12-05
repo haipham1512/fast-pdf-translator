@@ -1,7 +1,9 @@
 package com.example.fastpdfreader
 
+import android.graphics.Bitmap
 import android.graphics.Paint
 import android.graphics.Path
+import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Typeface
 import android.text.Layout
@@ -29,10 +31,16 @@ private class BlockLayout(
     val radius: Float,
     val boxLeft: Float,
     val boxRight: Float,
-    val orig: List<RectF>
+    val orig: List<RectF>,
+    val bgColor: Int,
+    val textColor: Int
 )
 
-private fun makeLayout(text: String, indentPx: Int, paint: TextPaint, sizePx: Float, width: Int): StaticLayout {
+private fun makeLayout(text: String, indentPx: Int, textColor: Int, sizePx: Float, width: Int): StaticLayout {
+    // Mỗi layout PHẢI có TextPaint riêng (Layout giữ tham chiếu paint tới lúc vẽ)
+    val paint = TextPaint(Paint.ANTI_ALIAS_FLAG)
+    paint.color = textColor
+    paint.typeface = Typeface.DEFAULT
     paint.textSize = sizePx
     val cs = SpannableString(text)
     if (indentPx > 0 && text.isNotEmpty()) {
@@ -43,6 +51,33 @@ private fun makeLayout(text: String, indentPx: Int, paint: TextPaint, sizePx: Fl
         .setIncludePad(false)
         .setLineSpacing(0f, 1.0f)
         .build()
+}
+
+/** Màu nền chiếm đa số trong vùng chữ gốc (lượng tử hoá 4 bit/kênh). */
+private fun sampleBackground(bmp: Bitmap, r: Rect): Int {
+    val l = r.left.coerceIn(0, bmp.width - 1)
+    val t = r.top.coerceIn(0, bmp.height - 1)
+    val rt = r.right.coerceIn(l + 1, bmp.width)
+    val b = r.bottom.coerceIn(t + 1, bmp.height)
+    val stepX = max(1, (rt - l) / 24)
+    val stepY = max(1, (b - t) / 6)
+    val counts = HashMap<Int, Int>()
+    var y = t
+    while (y < b) {
+        var x = l
+        while (x < rt) {
+            val c = bmp.getPixel(x, y)
+            val key = (((c shr 20) and 0xF) shl 8) or (((c shr 12) and 0xF) shl 4) or ((c shr 4) and 0xF)
+            counts[key] = (counts[key] ?: 0) + 1
+            x += stepX
+        }
+        y += stepY
+    }
+    val best = counts.maxByOrNull { it.value }?.key ?: 0xFFF
+    val r8 = ((best shr 8) and 0xF) * 16 + 8
+    val g8 = ((best shr 4) and 0xF) * 16 + 8
+    val b8 = (best and 0xF) * 16 + 8
+    return android.graphics.Color.rgb(r8, g8, b8)
 }
 
 /**
@@ -61,6 +96,9 @@ fun TranslationOverlayCanvas(
     imageHeight: Float,
     bgAlpha: Float,
     fontScale: Float,
+    byLine: Boolean,
+    smartBg: Boolean,
+    pageBitmap: Bitmap?,
     modifier: Modifier = Modifier
 ) {
     val density = LocalDensity.current.density
@@ -68,15 +106,40 @@ fun TranslationOverlayCanvas(
     val offsetX = (containerWidth - imageWidth * fitScale) / 2f
     val offsetY = (containerHeight - imageHeight * fitScale) / 2f
 
-    val layouts = remember(items, fitScale, offsetX, offsetY, fontScale, density) {
-        val paint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = android.graphics.Color.WHITE
-            typeface = Typeface.DEFAULT
+    // "Hiển thị theo dòng": mỗi dòng gốc -> 1 dòng dịch, cỡ chữ từng dòng tự co/giãn cho vừa dòng
+    val expanded = remember(items, byLine) {
+        if (!byLine) items
+        else items.flatMap { item ->
+            if (item.lineBoxes.size <= 1) listOf(item)
+            else {
+                val parts = OverlayPipeline.distributeToLines(item.translatedText, item.lineBoxes)
+                item.lineBoxes.indices.map { i ->
+                    TranslatedLineItem(item.lineBoxes[i], parts[i], listOf(item.lineBoxes[i]))
+                }
+            }
         }
+    }
+
+    val layouts = remember(expanded, fitScale, offsetX, offsetY, fontScale, density, smartBg, pageBitmap, bgAlpha) {
         val minPx = 5f * density
-        items.mapNotNull { item ->
-            val text = item.translatedText
-            if (text.isBlank()) return@mapNotNull null
+        expanded.mapNotNull { item ->
+            // dòng không có chữ dịch vẫn phải được che nền để không lòi chữ gốc
+            val text = if (item.translatedText.isBlank()) " " else item.translatedText
+
+            var bgColor = android.graphics.Color.argb(
+                (bgAlpha.coerceIn(0f, 1f) * 255).toInt(), 38, 38, 38
+            )
+            var textColor = android.graphics.Color.WHITE
+            if (smartBg && pageBitmap != null && !pageBitmap.isRecycled) {
+                val c = sampleBackground(pageBitmap, item.boundingBox)
+                val lum = 0.299f * android.graphics.Color.red(c) +
+                    0.587f * android.graphics.Color.green(c) +
+                    0.114f * android.graphics.Color.blue(c)
+                bgColor = android.graphics.Color.argb(
+                    245, android.graphics.Color.red(c), android.graphics.Color.green(c), android.graphics.Color.blue(c)
+                )
+                textColor = if (lum > 140f) android.graphics.Color.BLACK else android.graphics.Color.WHITE
+            }
 
             val boxLeft = item.boundingBox.left * fitScale + offsetX
             val boxTop = item.boundingBox.top * fitScale + offsetY
@@ -88,7 +151,7 @@ fun TranslationOverlayCanvas(
                 val hs = item.lineBoxes.map { it.height() }.sorted()
                 hs[hs.size / 2] * fitScale
             } else boxH
-            val maxPx = max(minPx + 1f, lineH)
+            val maxPx = max(minPx + 1f, lineH * 1.1f)
 
             // tìm nhị phân cỡ chữ lớn nhất mà chữ vẫn nằm gọn trong khối
             // thụt đầu dòng của đoạn gốc -> bản dịch cũng thụt như vậy
@@ -103,7 +166,7 @@ fun TranslationOverlayCanvas(
             var bestSize = minPx
             while (hi - lo > 0.4f) {
                 val mid = (lo + hi) / 2f
-                val l = makeLayout(text, indentPx, paint, mid, boxW.toInt().coerceAtLeast(1))
+                val l = makeLayout(text, indentPx, textColor, mid, boxW.toInt().coerceAtLeast(1))
                 if (l.height <= boxH) {
                     lo = mid
                     best = l
@@ -114,7 +177,7 @@ fun TranslationOverlayCanvas(
             }
             val finalSize = bestSize * fontScale
             val layout = if (best != null && fontScale == 1f) best
-            else makeLayout(text, indentPx, paint, finalSize, boxW.toInt().coerceAtLeast(1))
+            else makeLayout(text, indentPx, textColor, finalSize, boxW.toInt().coerceAtLeast(1))
 
             val textTop = boxTop + max(0f, (boxH - layout.height) / 2f)
             BlockLayout(
@@ -126,6 +189,8 @@ fun TranslationOverlayCanvas(
                 radius = finalSize * 0.28f,
                 boxLeft = boxLeft,
                 boxRight = boxLeft + boxW,
+                bgColor = bgColor,
+                textColor = textColor,
                 orig = item.lineBoxes.map { r ->
                     val e = 0.07f * lineH
                     RectF(
@@ -137,13 +202,8 @@ fun TranslationOverlayCanvas(
         }
     }
 
-    val bgPaint = remember(bgAlpha) {
-        Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.FILL
-            color = android.graphics.Color.argb(
-                (bgAlpha.coerceIn(0f, 1f) * 255).toInt(), 38, 38, 38
-            )
-        }
+    val bgPaint = remember {
+        Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
     }
     val rect = remember { RectF() }
     val path = remember { Path() }
@@ -172,6 +232,7 @@ fun TranslationOverlayCanvas(
                     )
                     path.addRoundRect(rect, b.radius, b.radius, Path.Direction.CW)
                 }
+                bgPaint.color = b.bgColor
                 nc.drawPath(path, bgPaint)
 
                 // chữ trắng
