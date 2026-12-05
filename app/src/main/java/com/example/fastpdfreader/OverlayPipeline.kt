@@ -191,6 +191,49 @@ object OverlayPipeline {
         return sb.toString()
     }
 
+    // ------------------------------------------------ Chia bản dịch theo dòng
+
+    /**
+     * Chia bản dịch của cả đoạn về từng dòng gốc, tỉ lệ theo độ dài (px) của mỗi dòng,
+     * cắt ở ranh giới từ. Nhờ vậy mỗi dòng gốc có đúng 1 dòng dịch (giống chế độ
+     * "Hiển thị theo dòng" của Screen Translate) mà vẫn giữ chất lượng dịch cả đoạn.
+     * Kết quả theo đúng thứ tự index của lineBoxes.
+     */
+    fun distributeToLines(text: String, lineBoxes: List<Rect>): List<String> {
+        val n = lineBoxes.size
+        if (n <= 1) return listOf(text)
+        val order = lineBoxes.indices.sortedBy { lineBoxes[it].top }
+        val widths = order.map { lineBoxes[it].width().toFloat().coerceAtLeast(1f) }
+        val totalW = widths.sum()
+
+        val hasSpace = text.contains(' ')
+        val tokens: List<String> =
+            if (hasSpace) text.split(' ').filter { it.isNotEmpty() } else text.map { it.toString() }
+        val sep = if (hasSpace) " " else ""
+        val lens = tokens.map { it.length + sep.length }
+        val totalLen = lens.sum().toFloat()
+
+        val parts = Array(n) { "" }
+        var ti = 0
+        var cum = 0f
+        var acc = 0f
+        for (k in 0 until n - 1) {
+            acc += widths[k]
+            val target = totalLen * acc / totalW
+            val start = ti
+            while (ti < tokens.size && (ti == start || cum + lens[ti] / 2f <= target)) {
+                cum += lens[ti]
+                ti++
+            }
+            parts[k] = tokens.subList(start, ti).joinToString(sep)
+        }
+        parts[n - 1] = tokens.subList(ti, tokens.size).joinToString(sep)
+
+        val result = Array(n) { "" }
+        for (k in 0 until n) result[order[k]] = parts[k]
+        return result.toList()
+    }
+
     // ---------------------------------------------------------- Translate
 
     suspend fun translateBlocks(
