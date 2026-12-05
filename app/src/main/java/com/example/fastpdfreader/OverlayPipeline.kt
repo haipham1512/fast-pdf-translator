@@ -58,8 +58,9 @@ object OverlayPipeline {
                             lineTexts.add(t)
                         }
                         if (lineTexts.isEmpty()) continue
-                        if (!lineTexts.any { s -> s.any { ch -> ch.isLetter() } }) continue
-                        out.add(OcrBlock(Rect(box), lineBoxes, lineTexts))
+                        for (para in splitParagraphs(lineBoxes, lineTexts)) {
+                            if (para.lines.any { s -> s.any { ch -> ch.isLetter() } }) out.add(para)
+                        }
                     }
                     if (cont.isActive) cont.resume(out)
                 }
@@ -69,6 +70,46 @@ object OverlayPipeline {
         }
         mergeBlocks(raw.sortedWith(compareBy({ it.box.top }, { it.box.left })))
     }
+
+    /**
+     * ML Kit hay gộp nhiều đoạn vào 1 khối. Tách lại: dòng thụt đầu dòng, hoặc
+     * dòng trước đó ngắn (kết thúc đoạn) => bắt đầu đoạn mới.
+     */
+    private fun splitParagraphs(boxes: List<Rect>, texts: List<String>): List<OcrBlock> {
+        val idx = boxes.indices.sortedBy { boxes[it].top }
+        val hs = boxes.map { it.height() }.sorted()
+        val h = hs[hs.size / 2].toFloat().coerceAtLeast(1f)
+        val left = boxes.minOf { it.left }
+        val right = boxes.maxOf { it.right }
+
+        val out = ArrayList<OcrBlock>()
+        var curB = ArrayList<Rect>()
+        var curT = ArrayList<String>()
+        var prev: Rect? = null
+        for (i in idx) {
+            val b = boxes[i]
+            val p = prev
+            if (p != null && curB.isNotEmpty()) {
+                val indented = b.left - left > 0.7f * h
+                val prevShort = p.right < right - 2.5f * h
+                if (indented || prevShort) {
+                    out.add(OcrBlock(unionOf(curB), curB, curT))
+                    curB = ArrayList()
+                    curT = ArrayList()
+                }
+            }
+            curB.add(Rect(b))
+            curT.add(texts[i])
+            prev = b
+        }
+        if (curB.isNotEmpty()) out.add(OcrBlock(unionOf(curB), curB, curT))
+        return out
+    }
+
+    private fun unionOf(rs: List<Rect>): Rect = Rect(
+        rs.minOf { it.left }, rs.minOf { it.top },
+        rs.maxOf { it.right }, rs.maxOf { it.bottom }
+    )
 
     private fun medianLineHeight(b: OcrBlock): Float {
         val hs = b.lineBoxes.map { it.height() }.sorted()
@@ -86,11 +127,14 @@ object OverlayPipeline {
         val gap = b.box.top - a.box.bottom
         if (gap < -0.3f * ha || gap > 0.75f * ha) return false
 
-        // dòng đầu của b phải thẳng lề trái với a (không thụt dòng = không phải đoạn mới)
-        if (abs(a.box.left - b.box.left) > 0.6f * ha) return false
-
-        // dòng cuối của a phải gần chạm lề phải (nếu ngắn = a đã kết thúc đoạn)
         val aLast = a.lineBoxes.maxByOrNull { it.bottom } ?: return false
+        val bFirst = b.lineBoxes.minByOrNull { it.top } ?: return false
+
+        // dòng đầu của b thụt vào so với lề của b = đoạn mới
+        if (bFirst.left - b.box.left > 0.7f * hb) return false
+        // b phải thẳng lề với dòng cuối của a
+        if (abs(aLast.left - bFirst.left) > 0.6f * ha) return false
+        // dòng cuối của a phải gần chạm lề phải (nếu ngắn = a đã kết thúc đoạn)
         if (aLast.right < a.box.right - 2.0f * ha) return false
         return true
     }
