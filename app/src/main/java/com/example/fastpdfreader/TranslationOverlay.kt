@@ -1,10 +1,14 @@
 package com.example.fastpdfreader
 
 import android.graphics.Paint
+import android.graphics.Path
 import android.graphics.RectF
 import android.graphics.Typeface
 import android.text.Layout
+import android.text.SpannableString
+import android.text.Spanned
 import android.text.StaticLayout
+import android.text.style.LeadingMarginSpan
 import android.text.TextPaint
 import androidx.compose.foundation.Canvas
 import androidx.compose.runtime.Composable
@@ -22,12 +26,19 @@ private class BlockLayout(
     val layout: StaticLayout,
     val padX: Float,
     val gap: Float,
-    val radius: Float
+    val radius: Float,
+    val boxLeft: Float,
+    val boxRight: Float,
+    val orig: List<RectF>
 )
 
-private fun makeLayout(text: String, paint: TextPaint, sizePx: Float, width: Int): StaticLayout {
+private fun makeLayout(text: String, indentPx: Int, paint: TextPaint, sizePx: Float, width: Int): StaticLayout {
     paint.textSize = sizePx
-    return StaticLayout.Builder.obtain(text, 0, text.length, paint, width)
+    val cs = SpannableString(text)
+    if (indentPx > 0 && text.isNotEmpty()) {
+        cs.setSpan(LeadingMarginSpan.Standard(indentPx, 0), 0, text.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+    }
+    return StaticLayout.Builder.obtain(cs, 0, cs.length, paint, width)
         .setAlignment(Layout.Alignment.ALIGN_NORMAL)
         .setIncludePad(false)
         .setLineSpacing(0f, 1.0f)
@@ -80,13 +91,19 @@ fun TranslationOverlayCanvas(
             val maxPx = max(minPx + 1f, lineH)
 
             // tìm nhị phân cỡ chữ lớn nhất mà chữ vẫn nằm gọn trong khối
+            // thụt đầu dòng của đoạn gốc -> bản dịch cũng thụt như vậy
+            val firstLine = item.lineBoxes.minByOrNull { it.top }
+            val indentPx = if (firstLine != null &&
+                (firstLine.left - item.boundingBox.left) > 0.7f * lineH / fitScale
+            ) ((firstLine.left - item.boundingBox.left) * fitScale).toInt() else 0
+
             var lo = minPx
             var hi = maxPx
             var best: StaticLayout? = null
             var bestSize = minPx
             while (hi - lo > 0.4f) {
                 val mid = (lo + hi) / 2f
-                val l = makeLayout(text, paint, mid, boxW.toInt().coerceAtLeast(1))
+                val l = makeLayout(text, indentPx, paint, mid, boxW.toInt().coerceAtLeast(1))
                 if (l.height <= boxH) {
                     lo = mid
                     best = l
@@ -97,7 +114,7 @@ fun TranslationOverlayCanvas(
             }
             val finalSize = bestSize * fontScale
             val layout = if (best != null && fontScale == 1f) best
-            else makeLayout(text, paint, finalSize, boxW.toInt().coerceAtLeast(1))
+            else makeLayout(text, indentPx, paint, finalSize, boxW.toInt().coerceAtLeast(1))
 
             val textTop = boxTop + max(0f, (boxH - layout.height) / 2f)
             BlockLayout(
@@ -106,7 +123,16 @@ fun TranslationOverlayCanvas(
                 layout = layout,
                 padX = finalSize * 0.22f,
                 gap = finalSize * 0.04f,
-                radius = finalSize * 0.28f
+                radius = finalSize * 0.28f,
+                boxLeft = boxLeft,
+                boxRight = boxLeft + boxW,
+                orig = item.lineBoxes.map { r ->
+                    val e = 0.07f * lineH
+                    RectF(
+                        r.left * fitScale + offsetX - e, r.top * fitScale + offsetY - e,
+                        r.right * fitScale + offsetX + e, r.bottom * fitScale + offsetY + e
+                    )
+                }
             )
         }
     }
@@ -120,25 +146,34 @@ fun TranslationOverlayCanvas(
         }
     }
     val rect = remember { RectF() }
+    val path = remember { Path() }
 
     Canvas(modifier = modifier) {
         drawIntoCanvas { canvas ->
             val nc = canvas.nativeCanvas
             for (b in layouts) {
                 val l = b.layout
-                // nền ôm từng dòng
-                for (i in 0 until l.lineCount) {
+                // Nền = hợp của: (1) mọi dòng chữ GỐC (che hết chữ gốc),
+                // (2) mỗi dòng dịch kéo dài hết bề rộng khối (dòng cuối thì ôm chữ).
+                // Gộp vào 1 Path để vùng chồng nhau không bị đậm gấp đôi.
+                path.reset()
+                for (r in b.orig) path.addRoundRect(r, b.radius, b.radius, Path.Direction.CW)
+                val last = l.lineCount - 1
+                for (i in 0..last) {
                     val w = l.getLineWidth(i)
                     if (w <= 0f) continue
-                    val left = l.getLineLeft(i)
+                    val right = if (i < last) b.boxRight + b.padX
+                    else b.x + l.getLineLeft(i) + w + b.padX
                     rect.set(
-                        b.x + left - b.padX,
+                        b.boxLeft - b.padX,
                         b.y + l.getLineTop(i) + b.gap,
-                        b.x + left + w + b.padX,
+                        right,
                         b.y + l.getLineBottom(i) - b.gap
                     )
-                    nc.drawRoundRect(rect, b.radius, b.radius, bgPaint)
+                    path.addRoundRect(rect, b.radius, b.radius, Path.Direction.CW)
                 }
+                nc.drawPath(path, bgPaint)
+
                 // chữ trắng
                 nc.save()
                 nc.translate(b.x, b.y)
