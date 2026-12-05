@@ -127,7 +127,7 @@ fun AppRoot() {
     var fontSize by remember { mutableFloatStateOf(prefs.getFloat("font_size", 15f)) }
     var scrollSpeed by remember { mutableFloatStateOf(prefs.getFloat("scroll_speed", 2.5f)) }
     var preferOnline by remember { mutableStateOf(prefs.getBoolean("prefer_online", true)) }
-    var overlayAlpha by remember { mutableFloatStateOf(prefs.getFloat("overlay_alpha", 0.85f)) }
+    var overlayAlpha by remember { mutableFloatStateOf(prefs.getFloat("overlay_alpha", 0.9f)) }
     var overlayFontScale by remember { mutableFloatStateOf(prefs.getFloat("overlay_font_scale", 1.0f)) }
 
     when (currentScreen) {
